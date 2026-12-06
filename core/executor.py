@@ -20,6 +20,8 @@ from acceptance import (Acceptance, git, now, outside_repo, read_check, read_jso
                         require_text)
 from process_tree import spawn_in_job
 
+CHUNK = 64 * 1024
+STOP_GRACE = 10
 MAX_LINE = 1_000_000          # one JSONL record; longer lines are reported and skipped
 MAX_TEXT = 4_000              # stored text per event
 PROPOSAL = re.compile(r"^\s*PROPOSAL:\s*(.+)$", re.M)
@@ -65,6 +67,15 @@ def probe_version(executor):
     if result.returncode != 0 or not text:
         raise ValueError(f"Executor version check failed (exit code {result.returncode})")
     return text.splitlines()[0][:200]
+
+
+def planned_worktree(app, task):
+    """Path of the card worktree, existing or the one ensure_worktree would create; no changes."""
+    row = app.db.execute("SELECT path FROM worktrees WHERE task=?", (task["id"],)).fetchone()
+    if row:
+        return Path(row["path"])
+    key = hashlib.sha256(task["id"].encode("utf-8")).hexdigest()[:10]
+    return (app.database.with_name(app.database.name + ".worktrees") / f"card-{key}").resolve()
 
 
 def ensure_worktree(app, task):
@@ -193,12 +204,17 @@ def consume_line(db, run_id, state, raw, complete=True):
         record(db, run_id, state, "protocol_error", f"{what} ({len(line)} bytes): {error}")
         return
     kind = event.get("type")
+    problem = malformed(event)
+    if problem:
+        state.protocol.append(problem)
+        record(db, run_id, state, "protocol_error", f"Malformed {kind or 'event'}: {problem}")
+        return
     if kind == "thread.started":
         state.thread_id = str(event.get("thread_id"))
         db.execute("UPDATE runs SET thread_id=? WHERE id=?", (state.thread_id, run_id))
     elif kind in ("turn.completed", "turn.failed"):
         state.finals.append(kind)
-        if kind == "turn.completed" and isinstance(event.get("usage"), dict):
+        if kind == "turn.completed":
             state.usage = event["usage"]
         if kind == "turn.failed":
             error = event.get("error")
@@ -207,9 +223,35 @@ def consume_line(db, run_id, state, raw, complete=True):
         state.errors.append(str(event.get("message", "")))
     elif kind == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
         state.messages.append(str(event["item"].get("text", "")))
-    shown = describe(event)
+    try:
+        shown = describe(event)
+    except (AttributeError, TypeError, ValueError) as error:
+        state.protocol.append(str(error))
+        shown = ("protocol_error", f"Could not read {kind} event: {error}")
     if shown:
         record(db, run_id, state, *shown)
+
+
+USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
+
+
+def malformed(event):
+    """Reason why an event breaks the 0.163 contract, or None. Malformed finals do not count."""
+    kind = event.get("type")
+    if kind == "turn.completed":
+        usage = event.get("usage")
+        if not isinstance(usage, dict):
+            return "usage must be an object"
+        bad = [key for key in USAGE_FIELDS if key in usage and (
+            type(usage[key]) is not int or usage[key] < 0)]
+        if bad or "input_tokens" not in usage or "output_tokens" not in usage:
+            return "usage needs non-negative integer input_tokens and output_tokens"
+    if kind == "turn.failed" and not (isinstance(event.get("error"), dict)
+                                      and isinstance(event["error"].get("message"), str)):
+        return "error.message must be a string"
+    if isinstance(kind, str) and kind.startswith("item.") and not isinstance(event.get("item"), dict):
+        return "item must be an object"
+    return None
 
 
 class Reader:
@@ -221,31 +263,44 @@ class Reader:
         self.buffer = b""
         self.skipping = False
 
-    def poll(self, db, run_id, state, final=False):
-        with open(self.path, "rb") as stream:
-            stream.seek(self.offset)
-            data = stream.read()
-            self.offset += len(data)
-        self.buffer += data
-        while True:
-            cut = self.buffer.find(b"\n")
+    def too_long(self, db, run_id, state):
+        state.protocol.append("line too long")
+        record(db, run_id, state, "protocol_error",
+               f"Skipped a record longer than {MAX_LINE} bytes, reading goes on")
+
+    def feed(self, db, run_id, state, data):
+        while data:
+            cut = data.find(b"\n")
             if cut < 0:
-                break
-            line, self.buffer = self.buffer[:cut], self.buffer[cut + 1:]
+                if not self.skipping:
+                    self.buffer += data
+                    if len(self.buffer) > MAX_LINE:
+                        self.too_long(db, run_id, state)
+                        self.buffer, self.skipping = b"", True
+                return
+            piece, data = data[:cut], data[cut + 1:]
             if self.skipping:
                 self.skipping = False
                 continue
-            consume_line(db, run_id, state, line)
-        if len(self.buffer) > MAX_LINE and not self.skipping:
-            state.protocol.append("line too long")
-            record(db, run_id, state, "protocol_error",
-                   f"Skipped a record longer than {MAX_LINE} bytes, reading goes on")
-            self.buffer, self.skipping = b"", True
-        elif self.skipping:
-            self.buffer = b""
-        if final and self.buffer:
-            consume_line(db, run_id, state, self.buffer, complete=False)
-            self.buffer = b""
+            line, self.buffer = self.buffer + piece, b""
+            if len(line) > MAX_LINE:
+                self.too_long(db, run_id, state)
+            else:
+                consume_line(db, run_id, state, line)
+
+    def poll(self, db, run_id, state, final=False):
+        with open(self.path, "rb") as stream:
+            stream.seek(self.offset)
+            while True:
+                data = stream.read(CHUNK)
+                if not data:
+                    break
+                self.offset += len(data)
+                self.feed(db, run_id, state, data)
+        if final:
+            if self.buffer and not self.skipping:
+                consume_line(db, run_id, state, self.buffer, complete=False)
+            self.buffer, self.skipping = b"", False
 
 
 def classify(state, exit_code, timed_out, stop_requested, stopped_ok):
@@ -277,11 +332,13 @@ def start_run(app, task_id, executor_name="codex", note=""):
         blocker = app.tree_blocker(task["repo"])
         if blocker:
             raise ValueError(blocker["reason"] or f"Working tree busy · {blocker['kind']} {blocker['id']}")
+    # Validate the request and the trusted config before Git or the card change.
+    read_check(task)
+    executor = read_executor(task["config"], executor_name, planned_worktree(app, task))
+    version = probe_version(executor)
     workdir = ensure_worktree(app, task)
     task = app.task(task_id)
     check = read_check(task)
-    executor = read_executor(task["config"], executor_name, workdir)
-    version = probe_version(executor)
     logs = app.database.with_name(app.database.name + ".logs")
     logs.mkdir(exist_ok=True)
     prompt = build_prompt(app, task, check, note)
@@ -344,6 +401,12 @@ def execute_run(app, prepared, auto_check=True, poll=0.2):
                 if time.monotonic() > deadline and not timed_out:
                     timed_out = True
                     stopped_ok = job.stop()
+                elif timed_out and time.monotonic() > deadline + STOP_GRACE:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    break
                 time.sleep(poll)
             exit_code = process.returncode
             stop_requested = app.db.execute("SELECT stop_requested FROM runs WHERE id=?",
@@ -362,7 +425,9 @@ def execute_run(app, prepared, auto_check=True, poll=0.2):
             with app.db:
                 reader.poll(app.db, run_id, state, final=True)
                 status, reason = classify(state, exit_code, timed_out, stop_requested, stopped_ok)
-                if lingering and status == "completed":
+                if lingering and not stopped_ok and status not in ("stopped", "stop_unconfirmed", "timeout"):
+                    status, reason = "stop_unconfirmed", "The executor left child processes; stop not confirmed"
+                elif lingering and status == "completed":
                     reason = "The executor left child processes; they were stopped"
                 if state.protocol and status == "completed":
                     reason = (reason + " · " if reason else "") + f"protocol errors: {len(state.protocol)}"

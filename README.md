@@ -16,9 +16,20 @@ Python 3.14 standard library and SQLite, no dependencies. The UI is a small page
 - Proposals. Lines starting with `PROPOSAL:` in the agent's final message are saved on the card, so work outside the task becomes a suggestion for a new card.
 - Handoff summary. A Markdown summary of the card (criteria, evidence, changed files, next step) for the next session.
 
+## Install
+
+Requires Windows 10 or 11, Python 3.14 and Git. There are no packages to install: get the code and run it from the folder.
+
+```powershell
+git clone https://github.com/New-Alex/ad-build-log.git
+cd ad-build-log
+```
+
+You can also download the ZIP from the green Code button on GitHub and unpack it.
+
 ## Quick start
 
-Requires Windows, Python 3.14 and Git.
+Build the sample repository first:
 
 ```powershell
 python example\make_example.py C:\ad-build-log-demo\repo

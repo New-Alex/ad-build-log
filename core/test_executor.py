@@ -19,7 +19,8 @@ import test_acceptance  # noqa: E402
 
 SOURCE = test_acceptance.SOURCE
 FAKE = HERE / "fake_codex.py"
-MODES = ("fix", "weaken", "turn_failed", "quota", "no_final", "nonzero", "messy", "hang", "grandchild")
+MODES = ("fix", "weaken", "turn_failed", "quota", "no_final", "nonzero", "messy", "hang", "grandchild",
+         "huge_line", "bad_final")
 
 
 class ExecutorTests(unittest.TestCase):
@@ -55,6 +56,11 @@ class ExecutorTests(unittest.TestCase):
         prepared = executor.start_run(app, "T-1", mode)
         executor.execute_run(app, prepared, auto_check=auto_check, poll=0.05)
         return app, prepared[0]
+
+    def dummy_run(self, db):
+        with db:
+            return db.execute("INSERT INTO runs(task,executor,started,status,argv,cwd,exe,prompt) "
+                              "VALUES ('T-1','parser','2026-01-01','failed','[]','.','-','')").lastrowid
 
     def run_row(self, app, run_id):
         return dict(app.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
@@ -158,6 +164,86 @@ class ExecutorTests(unittest.TestCase):
         self.assertTrue((worktrees / "grandchild.alive").exists())
         time.sleep(7)
         self.assertFalse((worktrees / "grandchild.done").exists(), "the grandchild survived the stop")
+
+    def test_line_over_limit_is_reported_and_reading_goes_on(self):
+        app, run_id = self.run_mode("huge_line", auto_check=False)
+        run = self.run_row(app, run_id)
+        rows = executor.events(app, run_id)
+        self.assertEqual(run["status"], "completed", run["reason"])
+        self.assertIn("protocol errors: 1", run["reason"])
+        self.assertTrue(any(e["type"] == "protocol_error" and "longer than" in e["text"] for e in rows))
+        self.assertEqual([e["text"] for e in rows if e["type"] == "agent_message"], ["after the long line"])
+
+    def test_reader_handles_split_and_oversized_lines(self):
+        app = self.app()
+        log = self.root / "split.jsonl"
+        log.write_bytes(b"")
+        reader, state = executor.Reader(log), executor.RunState()
+        run_id = self.dummy_run(app.db)
+        event = b'{"type":"turn.started"}\n'
+        pieces = [b'{"type":"item.completed","item":{"type":"agent_message","text":"' + b"y" * 700_000,
+                  b"y" * 700_000 + b'"}}\n' + event[:5], event[5:]]
+        with app.db:
+            for piece in pieces:
+                with log.open("ab") as stream:
+                    stream.write(piece)
+                reader.poll(app.db, run_id, state)
+            reader.poll(app.db, run_id, state, final=True)
+        rows = executor.events(app, run_id)
+        self.assertEqual([e["type"] for e in rows], ["protocol_error", "turn.started"])
+
+    def test_malformed_final_is_not_a_success(self):
+        app, run_id = self.run_mode("bad_final")
+        run = self.run_row(app, run_id)
+        self.assertEqual(run["status"], "incomplete", run["reason"])
+        self.assertIsNone(run["check_attempt"])
+        self.assertIsNone(run["usage"])
+        self.assertTrue(any(e["type"] == "protocol_error" and "usage" in e["text"]
+                            for e in executor.events(app, run_id)))
+        db = Acceptance(self.db, initialize=False).db
+        self.addCleanup(db.close)
+        state = executor.RunState()
+        parser_run = self.dummy_run(db)
+        with db:
+            for line in (b'{"type":"turn.completed"}', b'{"type":"turn.failed","error":7}',
+                         b'{"type":"item.completed","item":[1]}'):
+                executor.consume_line(db, parser_run, state, line)
+        self.assertEqual(state.finals, [])
+        self.assertEqual(len(state.protocol), 3)
+
+    def test_unknown_executor_changes_nothing(self):
+        app = self.app()
+        before = app.task("T-1")["repo"]
+        with self.assertRaisesRegex(ValueError, "not defined"):
+            executor.start_run(app, "T-1", "no-such-executor")
+        self.assertEqual(app.task("T-1")["repo"], before)
+        self.assertIsNone(app.db.execute("SELECT 1 FROM worktrees").fetchone())
+        self.assertIsNone(app.db.execute("SELECT 1 FROM runs").fetchone())
+        listed = subprocess.run(["git", "-C", str(self.origin), "worktree", "list", "--porcelain"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertEqual(listed.count("worktree "), 1)
+        self.assertFalse(self.db.with_name(self.db.name + ".worktrees").exists())
+
+    def test_unconfirmed_stop_is_never_a_success(self):
+        import process_tree
+        real_stop = process_tree.WindowsJob.stop
+        process_tree.WindowsJob.stop = lambda job: False
+        self.addCleanup(setattr, process_tree.WindowsJob, "stop", real_stop)
+        app, run_id = self.run_mode("grandchild")
+        run = self.run_row(app, run_id)
+        self.assertEqual(run["status"], "stop_unconfirmed", run["reason"])
+        self.assertIsNone(run["check_attempt"])
+        with self.assertRaisesRegex(ValueError, "stop not confirmed"):
+            executor.start_run(app, "T-1", "fix")
+        app.resolve_stop(run_id, "Owner", "Checked the process list", kind="run")
+        grace = executor.STOP_GRACE
+        executor.STOP_GRACE = 1
+        self.addCleanup(setattr, executor, "STOP_GRACE", grace)
+        started = time.monotonic()
+        app, run_id = self.run_mode("slow-limit")
+        run = self.run_row(app, run_id)
+        self.assertEqual(run["status"], "stop_unconfirmed", run["reason"])
+        self.assertLess(time.monotonic() - started, 15, "the panel kept polling after a failed stop")
 
 
 if __name__ == "__main__":

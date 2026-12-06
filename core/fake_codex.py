@@ -1,7 +1,8 @@
 """Test double for `codex exec --json`: prints JSONL events like Codex CLI 0.163.
 
 Usage: python fake_codex.py MODE   (prompt is read from stdin, cwd is the worktree)
-Modes: fix, weaken, turn_failed, quota, no_final, nonzero, messy, hang, grandchild.
+Modes: fix, weaken, turn_failed, quota, no_final, nonzero, messy, hang, grandchild,
+huge_line, bad_final.
 Only for tests of AD Build Log. It edits files of the sample repository.
 """
 
@@ -72,7 +73,14 @@ def main():
         emit({"type": "future.event", "data": 1})
         item("agent_message", text="Unicode 😀 and a long line " + "ü" * 90_000)
         sys.stderr.write("warning on stderr\n" * 2000)
-        emit({"type": "turn.completed", "usage": {"input_tokens": 10}})
+        emit({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 1}})
+    elif mode == "huge_line":
+        item("agent_message", text="x" * 1_100_000)          # one complete line over the limit
+        item("agent_message", text="after the long line")
+        emit({"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 7}})
+    elif mode == "bad_final":
+        item("agent_message", text="Done")
+        emit({"type": "turn.completed", "usage": [1]})       # malformed final, exit code 0
     elif mode == "hang":
         time.sleep(1.0)
         item("agent_message", text="Working for a long time...")
