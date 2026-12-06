@@ -1,6 +1,6 @@
 # AD Build Log
 
-A local task panel for Windows. Each card holds a task and its acceptance criteria. From the card you can start a coding agent (Codex CLI) in a separate Git worktree, watch its events, read the diff and run the tests. The card closes only when the tests confirm every criterion or the owner signs off a manual review.
+A local task panel for Windows. Each card holds a task and its acceptance criteria. From the card you can start an executor (Codex CLI or Claude Code) in a separate Git worktree, watch its events, read the diff and run the tests. The card closes only when the tests confirm every criterion or the owner signs off a manual review.
 
 I built it because an agent's final message often says "done, all tests pass" while a test was quietly loosened or a file changed after the last run. The panel trusts the test output and the files on disk, and it records who accepted what and on which evidence.
 
@@ -15,6 +15,7 @@ Python 3.14 standard library and SQLite, no dependencies. The UI is a small page
 - Agent runs. The first run creates a worktree on branch `adbl/card-<hash>` so the original clone stays untouched. The panel reads the JSONL event stream line by line and decides the outcome from the protocol (`turn.completed`, `turn.failed`, exit code, a cut-off last line). What the agent writes in its message has no effect on the outcome. After a completed turn the panel runs the check by itself.
 - Proposals. Lines starting with `PROPOSAL:` in the agent's final message are saved on the card, so work outside the task becomes a suggestion for a new card.
 - Handoff summary. A Markdown summary of the card (criteria, evidence, changed files, next step) for the next session.
+- Cost of an accepted card. Token usage of every run of a card is added up, failed and stopped runs included, and `stats` shows the average per accepted card, plus what cards that were never accepted added on top.
 
 ## Install
 
@@ -85,7 +86,7 @@ A relative `repo` path is resolved from the folder of the config file. Keep the 
 
 The config file is trusted: it decides which programs run. Every `argv` starts with an absolute path to an `.exe` or with `{python}` (the Python that runs the panel). The other arguments are passed as is, with no shell.
 
-To run an agent from a card, add an `executors` section:
+Add the executors you want to use to the `executors` section:
 
 ```json
 {
@@ -94,14 +95,26 @@ To run an agent from a card, add an `executors` section:
       "argv": ["C:/path/to/codex.exe", "exec", "--json", "--sandbox", "workspace-write", "-C", "{workdir}", "-"],
       "version_args": ["--version"],
       "timeout": 600
+    },
+    "claude": {
+      "argv": ["C:/path/to/claude.exe", "-p", "--output-format", "stream-json", "--verbose",
+               "--permission-mode", "acceptEdits", "--allowedTools", "Bash(python -B -m unittest -v)"],
+      "version_args": ["--version"],
+      "timeout": 600
     }
   }
 }
 ```
 
-`{workdir}` becomes the card worktree. The brief and the rules go to the agent on standard input. On Windows point to the native `codex.exe`, not the npm wrapper.
+`{workdir}` expands to the card's worktree path when it appears in an argument. Both executors start in the card worktree and read the brief from standard input. Use the native Windows executable for each. The Run executor dialog lists the configured names. A name other than `claude` uses the Codex protocol by default. Set `"protocol": "claude"` on a Claude Code entry with another name.
 
-Run statuses: `running`, `completed`, `failed`, `quota`, `auth`, `incomplete`, `timeout`, `stopped`, `stop_unconfirmed`, `launch_error`, `internal_error`, `interrupted`.
+In unattended runs, Claude Code needs permission to edit files. The sample also allows the agent to run the exact unittest command shown. The panel runs its own check after a successful result.
+
+Claude Code must send a valid successful `result` and exit with code 0 before the panel checks the work. The input token count includes reported cache reads and writes for the main session. Proposals come from the final result text.
+
+After a command exits, the panel gives its process group a short time to empty. If a child is still running, the panel stops the group and records the result.
+
+Run statuses: `running`, `completed`, `failed`, `quota`, `auth`, `incomplete`, `timeout`, `stopped`, `stop_unconfirmed`, `launch_error`, `internal_error`, `interrupted`, `lingering`.
 
 ## Command line
 
@@ -113,9 +126,38 @@ ad-build-log --db C:\ad-build-log-demo\cards.sqlite check T-12
 ad-build-log --db C:\ad-build-log-demo\cards.sqlite status T-12
 ad-build-log --db C:\ad-build-log-demo\cards.sqlite close T-12 --who "Owner" --basis "Reviewed the diff and tests"
 ad-build-log --db C:\ad-build-log-demo\cards.sqlite summary T-12
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite cleanup T-12
 ```
 
 `ad-build-log --help` lists the commands. `check` exits with 0 when the command passed and no criterion failed, 1 when the check failed, 2 on timeout, changed inputs or a launch error. A run can pass with a changed test, so look at `status` before closing: such criteria are `protected`. `close --manual C1` records that you reviewed the changed test of C1. After an unconfirmed stop, make sure the processes are gone and run `resolve-stop <attempt> --who ... --basis ...`.
+
+## Agent usage and cost
+
+The card header, its History tab, `status` and the handoff summary show the tokens of all runs of the card: input, the cached part of the input, and output. Failed, stopped and quota runs count too, because the work was paid for anyway. A run that reported no usage is counted and named, never taken as zero.
+
+The panel has no prices of its own. To see money, add prices per million tokens to an executor in your config:
+
+```json
+"codex": {
+  "argv": ["..."],
+  "prices": {"input": 1.0, "cached_input": 0.1, "output": 5.0}
+}
+```
+
+These numbers are placeholders. Take real ones from your provider's price list. `cached_input` falls back to `input` when it is missing. If any run of a card comes from an executor without prices, the card shows tokens and no total cost.
+
+`ad-build-log --db cards.sqlite stats` adds up all cards in the database and gives two averages:
+
+- `per_accepted_card`: all runs of the accepted cards (cards with an owner decision), failed attempts included, divided by their number;
+- `per_accepted_card_with_not_accepted`: all runs of all cards divided by the same number, so open and dropped cards are paid for by the accepted ones.
+
+`not_accepted_usage` and `not_accepted_share_percent` show what the cards that were never accepted cost on their own.
+
+## Remove a card worktree
+
+Use **Clean up worktree** on the card or run `ad-build-log --db … cleanup T-12` with the same database and card ID. Commit any changes you want to keep, then check and accept that commit. Cleanup needs a closed card and a clean worktree. It refuses to run while a check or executor is active or a stop needs review. It also refuses to remove uncommitted, untracked or ignored files.
+
+Cleanup removes the worktree and its branch. The accepted commit remains reachable at the ref shown in the handoff summary. The card keeps its history, logs and diff.
 
 ## Tests
 
@@ -126,13 +168,12 @@ python -B -m unittest discover -s core -v
 python -B -m unittest discover -s panel -v
 ```
 
-The tests build the sample repository from `example/` in a temporary folder and never touch your files. Agent runs are tested with `core/fake_codex.py`, a stand-in that prints the same JSONL events as the real CLI in several modes: fix, weaken, turn_failed, quota, no_final, nonzero, messy, hang, grandchild.
+The tests build the sample repository from `example/` in a temporary folder and never touch your files. Executor tests use local JSONL fixtures in `core/fake_codex.py` and `core/fake_claude.py`. They cover success, failures, incomplete streams and process cleanup.
 
 ## Limits
 
 - Windows only for process tree control.
 - One run or check at a time per working tree.
-- Worktrees stay next to the database; cleanup is manual for now.
 - A file changed and restored between two snapshots is not detected.
 - Submodules and symbolic links are rejected.
 

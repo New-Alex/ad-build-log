@@ -18,7 +18,8 @@ import time
 
 from acceptance import (Acceptance, git, now, outside_repo, read_check, read_json,
                         require_text)
-from process_tree import spawn_in_job
+from process_tree import EXIT_GRACE, spawn_in_job
+from claude_stream import AUTH_ERRORS, QUOTA_ERRORS, translate
 
 CHUNK = 64 * 1024
 STOP_GRACE = 10
@@ -37,6 +38,9 @@ def read_executor(config_path, name, workdir):
     raw = read_json(config_path).get("executors", {}).get(name)
     if raw is None:
         raise ValueError(f"Executor \"{name}\" is not defined in the trusted configuration")
+    protocol = raw.get("protocol", "claude" if name == "claude" else "codex")
+    if protocol not in ("codex", "claude"):
+        raise ValueError("executors.protocol must be codex or claude")
     argv = raw["argv"]
     if not isinstance(argv, list) or not argv or any(
         not isinstance(arg, str) or "\0" in arg for arg in argv
@@ -53,7 +57,7 @@ def read_executor(config_path, name, workdir):
         raise ValueError("executors.timeout: a positive number of seconds is required")
     version_args = raw.get("version_args", ["--version"])
     args = [arg.replace("{workdir}", str(workdir)) for arg in argv[1:]]
-    return {"name": name, "exe": str(exe), "argv": [str(exe), *args], "timeout": timeout,
+    return {"name": name, "protocol": protocol, "exe": str(exe), "argv": [str(exe), *args], "timeout": timeout,
             "version_argv": [str(exe), *version_args]}
 
 
@@ -174,7 +178,10 @@ def describe(event):
 
 
 class RunState:
-    def __init__(self):
+    def __init__(self, protocol="codex"):
+        self.protocol_name = protocol
+        self.diagnostic = None
+        self.final_text = None
         self.thread_id = None
         self.finals = []          # turn.completed / turn.failed in order
         self.errors = []
@@ -203,7 +210,26 @@ def consume_line(db, run_id, state, raw, complete=True):
         what = "Truncated last record" if not complete else "Line is not JSON"
         record(db, run_id, state, "protocol_error", f"{what} ({len(line)} bytes): {error}")
         return
+    if state.protocol_name == "claude":
+        try:
+            normalized = list(translate(event))
+        except ValueError as error:
+            state.protocol.append(str(error))
+            record(db, run_id, state, "protocol_error", f"Malformed Claude Code event: {error}")
+            return
+        for message in normalized:
+            consume_event(db, run_id, state, message)
+    else:
+        consume_event(db, run_id, state, event)
+
+
+def consume_event(db, run_id, state, event):
     kind = event.get("type")
+    if state.protocol_name == "claude" and kind in ("claude.diagnostic", "claude.retry"):
+        if kind == "claude.diagnostic":
+            state.diagnostic = event["message"]
+        record(db, run_id, state, kind, event["message"])
+        return
     problem = malformed(event)
     if problem:
         state.protocol.append(problem)
@@ -216,7 +242,11 @@ def consume_line(db, run_id, state, raw, complete=True):
         state.finals.append(kind)
         if kind == "turn.completed":
             state.usage = event["usage"]
+            if state.protocol_name == "claude":
+                state.final_text = event["final_text"]
         if kind == "turn.failed":
+            if state.protocol_name == "claude" and isinstance(event.get("usage"), dict):
+                state.usage = event["usage"]
             error = event.get("error")
             state.errors.append(str(error.get("message", error)) if isinstance(error, dict) else str(error))
     elif kind == "error":
@@ -310,8 +340,13 @@ def classify(state, exit_code, timed_out, stop_requested, stopped_ok):
     if timed_out:
         suffix = "process tree stop confirmed" if stopped_ok else "stop not confirmed"
         return ("timeout" if stopped_ok else "stop_unconfirmed"), f"Time limit exceeded · {suffix}"
-    if state.errors or "turn.failed" in state.finals:
-        text = " | ".join(state.errors) or "turn.failed"
+    diagnostic = state.diagnostic if state.protocol_name == "claude" else None
+    if state.errors or "turn.failed" in state.finals or (diagnostic and exit_code != 0):
+        text = " | ".join([*state.errors, *([diagnostic] if diagnostic else [])]) or "turn.failed"
+        if diagnostic in QUOTA_ERRORS:
+            return "quota", "Quota or request limit: " + text[:500]
+        if diagnostic in AUTH_ERRORS:
+            return "auth", "Access or sign-in required: " + text[:500]
         if QUOTA.search(text):
             return "quota", "Quota or rate limit: " + text[:500]
         if AUTH.search(text):
@@ -320,7 +355,8 @@ def classify(state, exit_code, timed_out, stop_requested, stopped_ok):
     if exit_code != 0:
         return "failed", f"Exit code {exit_code} with no error in the events"
     if not state.finals or state.finals[-1] != "turn.completed":
-        return "incomplete", "Exit code 0 but no final turn.completed event; needs a look"
+        final = "successful result" if state.protocol_name == "claude" else "turn.completed"
+        return "incomplete", f"Exit code 0 but no final {final} event; needs a look"
     return "completed", None
 
 
@@ -329,6 +365,7 @@ def start_run(app, task_id, executor_name="codex", note=""):
     task = app.task(task_id)
     with app.db:
         app.db.execute("BEGIN IMMEDIATE")
+        app.require_working_copy(task_id)
         blocker = app.tree_blocker(task["repo"])
         if blocker:
             raise ValueError(blocker["reason"] or f"Working tree busy · {blocker['kind']} {blocker['id']}")
@@ -344,6 +381,7 @@ def start_run(app, task_id, executor_name="codex", note=""):
     prompt = build_prompt(app, task, check, note)
     with app.db:
         app.db.execute("BEGIN IMMEDIATE")
+        app.require_working_copy(task_id)
         blocker = app.tree_blocker(task["repo"])
         if blocker:
             raise ValueError(blocker["reason"] or "Working tree busy")
@@ -376,7 +414,7 @@ def stop_run(app, run_id):
 
 def execute_run(app, prepared, auto_check=True, poll=0.2):
     run_id, task_id, executor, workdir, paths = prepared
-    state = RunState()
+    state = RunState(executor.get("protocol", "codex"))
     timed_out = stopped_ok = False
     exit_code = None
     with paths["stdout.log"].open("xb") as out, paths["stderr.log"].open("xb") as err:
@@ -412,26 +450,34 @@ def execute_run(app, prepared, auto_check=True, poll=0.2):
             stop_requested = app.db.execute("SELECT stop_requested FROM runs WHERE id=?",
                                             (run_id,)).fetchone()[0] is not None
             lingering = False
-            try:
-                lingering = job.active() > 0
-            except OSError:
-                lingering = True
             if timed_out:
                 stopped_ok = stopped_ok and job.stop()
-            elif lingering or stop_requested:
+            elif stop_requested:
                 stopped_ok = job.stop()
             else:
-                stopped_ok = True
+                try:
+                    lingering = not job.wait_empty(EXIT_GRACE)
+                except OSError:
+                    lingering = True
+                stopped_ok = job.stop() if lingering else True
             with app.db:
+                app.db.execute("BEGIN IMMEDIATE")
+                latest_stop = app.db.execute("SELECT stop_requested FROM runs WHERE id=?",
+                                             (run_id,)).fetchone()[0] is not None
+                if latest_stop and not stop_requested:
+                    stopped_ok = job.stop()
                 reader.poll(app.db, run_id, state, final=True)
-                status, reason = classify(state, exit_code, timed_out, stop_requested, stopped_ok)
+                status, reason = classify(state, exit_code, timed_out, latest_stop, stopped_ok)
                 if lingering and not stopped_ok and status not in ("stopped", "stop_unconfirmed", "timeout"):
                     status, reason = "stop_unconfirmed", "The executor left child processes; stop not confirmed"
                 elif lingering and status == "completed":
-                    reason = "The executor left child processes; they were stopped"
+                    status, reason = "lingering", "The executor left child processes; they were stopped"
                 if state.protocol and status == "completed":
                     reason = (reason + " · " if reason else "") + f"protocol errors: {len(state.protocol)}"
-                final = state.messages[-1] if state.messages else None
+                if state.protocol_name == "claude":
+                    final = state.final_text if status == "completed" else None
+                else:
+                    final = state.messages[-1] if state.messages else None
                 record(app.db, run_id, state, "result",
                        f"Result: {status}" + (f" · {reason}" if reason else ""))
                 app.db.execute("""
@@ -446,6 +492,14 @@ def execute_run(app, prepared, auto_check=True, poll=0.2):
             with JOBS_LOCK:
                 JOBS.pop(run_id, None)
             job.close()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                    process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
     if auto_check and status == "completed":
         try:
             attempt = app.run(task_id)

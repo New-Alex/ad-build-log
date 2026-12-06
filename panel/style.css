@@ -21,7 +21,7 @@ main { padding: clamp(1rem, 3vw, 2.5rem); min-width: 0; max-width: 78rem; }
 h1 { font-size: 1.15rem; margin: 0; }
 h2 { margin: .5rem 0 1rem; font-size: clamp(1.4rem, 2.6vw, 2rem); }
 h3 { font-size: 1rem; }
-p, li, button { overflow-wrap: anywhere; }
+p, li, button, dd, .entry { overflow-wrap: anywhere; }
 button, input, textarea { font: inherit; }
 button { color: inherit; background: var(--surface); border: 1px solid var(--line); padding: .55rem .8rem; border-radius: .35rem; cursor: pointer; }
 button:not(:disabled):hover, button[aria-current="true"] { border-color: var(--accent); }
@@ -41,7 +41,7 @@ a, .link { color: var(--accent); }
 .failed, #error, .dialog-error { color: #ffb9b9; }
 .stale, .protected { color: #ffdd95; }
 pre { background: #111821; border: 1px solid var(--line); border-radius: .35rem; padding: .75rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-dialog { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 1px solid var(--line); border-radius: .7rem; padding: 1.25rem; background: var(--surface); }
+dialog { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; border: 1px solid var(--line); border-radius: .7rem; padding: 1.25rem; background: var(--surface); }
 dialog::backdrop { background: #070b13c7; }
 label { display: block; margin: .6rem 0; }
 textarea, input:not([type=checkbox]) { width: 100%; margin: .35rem 0; border: 1px solid var(--line); border-radius: .3rem; background: #111821; padding: .55rem; }

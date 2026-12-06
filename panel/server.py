@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "core"))
-from acceptance import Acceptance, diff_for_path, git, git_paths, now, path_in_repo, read_json
+from acceptance import Acceptance, baseline_bytes, diff_for_path, git, git_paths, now, path_in_repo, read_json
 import executor
 
 
@@ -185,9 +185,21 @@ class Request(BaseHTTPRequestHandler):
             task = app.task(query["task"])
             repo = Path(task["repo"])
             filename = query["file"]
+            status = app.status(task["id"])
+            if status["cleanup"]:
+                archive = status["cleanup"]
+                origin = Path(status["worktree"]["origin"])
+                path_in_repo(origin, filename)
+                content = baseline_bytes(origin, archive["head"], filename)
+                if content is None and filename not in status["files"]:
+                    raise ValueError("The file is not part of the card")
+                patch = git(origin, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                            task["base"], archive["head"], "--", filename)
+                return {"diff": patch.decode("utf-8", errors="replace"), "file": filename,
+                        "content": (content or b"")[:MAX_LOG].decode("utf-8", errors="replace")}
             selected = path_in_repo(repo, filename)
             tracked = git_paths(git(repo, "ls-files", "-co", "--exclude-standard", "-z", "--", filename))
-            if filename not in tracked and filename not in app.status(task["id"])["files"]:
+            if filename not in tracked and filename not in status["files"]:
                 raise ValueError("The file is not part of the card")
             diff = diff_for_path(repo, task["base"], filename)
             content = ""
@@ -212,6 +224,8 @@ class Request(BaseHTTPRequestHandler):
                 raise ValueError("A JSON brief is required")
             brief = {**brief, "config": str(self.server.config)}
             return {"id": app.create(brief, self.server.config.parent)}
+        if path == "/api/cleanup":
+            return {"finished": app.cleanup(data["task"])}
         if path == "/api/check":
             return {"attempt": self.server.start_check(app, data["task"])}
         if path == "/api/close":

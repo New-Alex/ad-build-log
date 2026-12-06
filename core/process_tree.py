@@ -8,6 +8,9 @@ import sys
 import time
 
 
+EXIT_GRACE = 1.0
+
+
 def process_alive(pid):
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
@@ -96,18 +99,22 @@ class WindowsJob:
         ))
         return info.active
 
+    def wait_empty(self, timeout):
+        deadline = time.monotonic() + timeout
+        while self.active():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.02, remaining))
+        return True
+
     def stop(self):
         try:
             if self.active():
                 self.checked(self.api.TerminateJobObject(self.handle, 1))
-            deadline = time.monotonic() + 3
-            while self.active():
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(0.02)
+            return self.wait_empty(3)
         except OSError:
             return False
-        return True
 
     def close(self):
         self.api.CloseHandle(self.handle)
@@ -139,10 +146,10 @@ def run_command(check, stdout, stderr):
                 message = "Whole tree stop confirmed" if stopped else "Tree stop not confirmed"
                 return None, "timeout", f"Timed out after {timeout} s. {message}", stopped
             try:
-                active = job.active()
+                empty = job.wait_empty(EXIT_GRACE)
             except OSError as error:
                 return process.returncode, "lingering", f"Tree stop not confirmed: {error}", False
-            if active:
+            if not empty:
                 stopped = job.stop()
                 message = "Whole tree stop confirmed" if stopped else "Tree stop not confirmed"
                 return process.returncode, "lingering", f"The command left child processes. {message}", stopped

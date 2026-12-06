@@ -1,6 +1,7 @@
 """Integration tests for the executor adapter: real processes, real git worktree."""
 
 from contextlib import closing
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,13 @@ MODES = ("fix", "weaken", "turn_failed", "quota", "no_final", "nonzero", "messy"
 
 
 class ExecutorTests(unittest.TestCase):
+    protocol = "codex"
+    fake = FAKE
+    terminal_event = b'{"type":"turn.started"}\n'
+    terminal_type = "turn.started"
+    malformed_events = (b'{"type":"turn.completed"}', b'{"type":"turn.failed","error":7}',
+                        b'{"type":"item.completed","item":[1]}')
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="executor probe ")
         self.addCleanup(temp.cleanup)
@@ -33,9 +41,16 @@ class ExecutorTests(unittest.TestCase):
                         str(SOURCE), str(self.origin)], check=True, capture_output=True)
         config = {"checks": {"unit": {"version": "1", "argv": ["{python}", "-B", "-m", "unittest", "-v"],
                                       "cwd": ".", "timeout": 30}},
-                  "executors": {mode: {"argv": ["{python}", str(FAKE), mode], "timeout": 30}
+                  "executors": {mode: {"argv": ["{python}", str(self.fake), mode], "timeout": 30,
+                                       "protocol": self.protocol}
                                 for mode in MODES}}
-        config["executors"]["slow-limit"] = {"argv": ["{python}", str(FAKE), "hang"], "timeout": 2}
+        config["executors"]["slow-limit"] = {
+            "argv": ["{python}", str(self.fake), "hang"], "timeout": 2, "protocol": self.protocol
+        }
+        if self.protocol == "claude":
+            config["executors"]["claude"] = {"argv": ["{python}", str(self.fake), "fix"], "timeout": 30}
+            config["executors"]["auth"] = {"argv": ["{python}", str(self.fake), "auth"],
+                                           "timeout": 30, "protocol": self.protocol}
         self.config = self.root / "checks.json"
         self.config.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         self.db = self.root / "cards.sqlite"
@@ -66,7 +81,7 @@ class ExecutorTests(unittest.TestCase):
         return dict(app.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
 
     def test_fix_runs_in_worktree_and_panel_checks_itself(self):
-        app, run_id = self.run_mode("fix")
+        app, run_id = self.run_mode("claude" if self.protocol == "claude" else "fix")
         run = self.run_row(app, run_id)
         self.assertEqual(run["status"], "completed", run["reason"])
         self.assertEqual(run["thread_id"], "fake-thread-fix")
@@ -87,7 +102,18 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(run["check_attempt"], report["attempts"][-1]["id"])
         self.assertIn("criteria tests passed (2 of 2)", report["attempts"][-1]["outcome"])
         proposals = [row["title"] for row in app.db.execute("SELECT title FROM proposals")]
-        self.assertTrue(any("0-1" in title for title in proposals), proposals)
+        self.assertEqual(len(proposals), 1, proposals)
+        self.assertIn("0-1", proposals[0])
+        spent = report["usage"]["total"]
+        self.assertEqual((spent["runs"], spent["input_tokens"], spent["cached_input_tokens"],
+                          spent["output_tokens"], spent["cost"]), (1, 1200, 800, 150, None))
+        self.assertIn("Agent usage: 1 run · input 1,200 (cached 800) · output 150",
+                      app.summary("T-1", save=False)["body"])
+        self.assertEqual(app.stats()["accepted"], 0)
+        if self.protocol == "claude":
+            self.assertEqual(json.loads(run["usage"])["uncached_input_tokens"], 380)
+            self.assertEqual(json.loads(run["usage"])["input_tokens"], 1200)
+            self.assertEqual(run["final_message"], "Fixed the zero label.\nPROPOSAL: limit the fraction to 0-1")
         # Remark 1: after the check, a new file is named in the stale reason.
         (worktree / "notes.txt").write_text("x", encoding="utf-8")
         stale = app.status("T-1")["criteria"][0]
@@ -106,6 +132,8 @@ class ExecutorTests(unittest.TestCase):
     def test_outcomes_are_decided_by_protocol(self):
         expected = {"turn_failed": "failed", "quota": "quota", "no_final": "incomplete",
                     "nonzero": "failed", "messy": "completed"}
+        if self.protocol == "claude":
+            expected["auth"] = "auth"
         for mode, status in expected.items():
             with self.subTest(mode=mode):
                 app, run_id = self.run_mode(mode, auto_check=False)
@@ -138,6 +166,8 @@ class ExecutorTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "the first event did not arrive")
             time.sleep(0.1)
         self.assertEqual(self.run_row(app, run_id)["status"], "running")
+        with self.assertRaisesRegex(ValueError, "active"):
+            app.cleanup("T-1")
         with self.assertRaisesRegex(ValueError, "Executor is still running"):
             app.prepare("T-1")
         with self.assertRaisesRegex(ValueError, "Executor is running"):
@@ -156,14 +186,51 @@ class ExecutorTests(unittest.TestCase):
         run = self.run_row(app, run_id)
         self.assertEqual(run["status"], "timeout", run["reason"])
         self.assertIn("stop confirmed", run["reason"])
-        app, run_id = self.run_mode("grandchild", auto_check=False)
+        app, run_id = self.run_mode("grandchild")
         run = self.run_row(app, run_id)
-        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["status"], "lingering")
+        self.assertIsNone(run["check_attempt"])
+        self.assertEqual(app.status("T-1")["attempts"], [])
         self.assertIn("child processes", run["reason"])
         worktrees = self.db.with_name(self.db.name + ".worktrees")
         self.assertTrue((worktrees / "grandchild.alive").exists())
         time.sleep(7)
         self.assertFalse((worktrees / "grandchild.done").exists(), "the grandchild survived the stop")
+
+    def test_stop_requested_during_exit_grace_is_honored(self):
+        from process_tree import WindowsJob
+
+        app = self.app()
+        prepared = executor.start_run(app, "T-1", "grandchild")
+        grace_entered = threading.Event()
+        release = threading.Event()
+        original = WindowsJob.wait_empty
+
+        def wait_empty(job, timeout):
+            if timeout == executor.EXIT_GRACE:
+                grace_entered.set()
+                if not release.wait(10):
+                    raise TimeoutError("The stop request did not finish")
+            return original(job, timeout)
+
+        def work():
+            own = Acceptance(self.db, initialize=False)
+            with closing(own.db):
+                executor.execute_run(own, prepared)
+
+        worker = threading.Thread(target=work)
+        with patch.object(WindowsJob, "wait_empty", wait_empty):
+            worker.start()
+            try:
+                self.assertTrue(grace_entered.wait(15))
+                executor.stop_run(app, prepared[0])
+            finally:
+                release.set()
+                worker.join(20)
+        self.assertFalse(worker.is_alive())
+        run = self.run_row(app, prepared[0])
+        self.assertEqual(run["status"], "stopped", run["reason"])
+        self.assertIsNone(run["check_attempt"])
 
     def test_line_over_limit_is_reported_and_reading_goes_on(self):
         app, run_id = self.run_mode("huge_line", auto_check=False)
@@ -178,9 +245,9 @@ class ExecutorTests(unittest.TestCase):
         app = self.app()
         log = self.root / "split.jsonl"
         log.write_bytes(b"")
-        reader, state = executor.Reader(log), executor.RunState()
+        reader, state = executor.Reader(log), executor.RunState(self.protocol)
         run_id = self.dummy_run(app.db)
-        event = b'{"type":"turn.started"}\n'
+        event = self.terminal_event
         pieces = [b'{"type":"item.completed","item":{"type":"agent_message","text":"' + b"y" * 700_000,
                   b"y" * 700_000 + b'"}}\n' + event[:5], event[5:]]
         with app.db:
@@ -190,7 +257,66 @@ class ExecutorTests(unittest.TestCase):
                 reader.poll(app.db, run_id, state)
             reader.poll(app.db, run_id, state, final=True)
         rows = executor.events(app, run_id)
-        self.assertEqual([e["type"] for e in rows], ["protocol_error", "turn.started"])
+        self.assertEqual([e["type"] for e in rows], ["protocol_error", self.terminal_type])
+
+    def test_cleanup_keeps_the_accepted_commit_and_card_history(self):
+        app, run_id = self.run_mode("fix")
+        report = app.status("T-1")
+        path = Path(report["worktree"]["path"])
+        branch = report["worktree"]["branch"]
+
+        def git(*args, folder=path):
+            return subprocess.run(["git", *args], cwd=folder, check=True,
+                                  capture_output=True, text=True).stdout
+
+        with self.assertRaisesRegex(ValueError, "Close the card"):
+            app.cleanup("T-1")
+        app.close("T-1", "Owner", "Reviewed")
+        with self.assertRaisesRegex(ValueError, "uncommitted"):
+            app.cleanup("T-1")
+        git("add", "progress.py")
+        git("-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+            "commit", "-m", "Fix the sample")
+        app.run("T-1")
+        decision = app.close("T-1", "Owner", "Reviewed the commit")
+        (path / "__pycache__").mkdir(exist_ok=True)
+        ignored = path / "__pycache__" / "local.txt"
+        ignored.write_text("Keep this file", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ignored files"):
+            app.cleanup("T-1")
+        ignored.unlink()
+        git("update-index", "--assume-unchanged", "progress.py")
+        with self.assertRaisesRegex(ValueError, "configured to skip"):
+            app.cleanup("T-1")
+        git("update-index", "--no-assume-unchanged", "progress.py")
+        pending = app.prepare("T-1")
+        with self.assertRaisesRegex(ValueError, "active"):
+            app.cleanup("T-1")
+        app.execute(pending)
+        decision = app.close("T-1", "Owner", "Reviewed the completed check")
+        head = git("rev-parse", "HEAD").strip()
+        git("worktree", "lock", str(path), folder=self.origin)
+        with self.assertRaises(subprocess.CalledProcessError):
+            app.cleanup("T-1")
+        self.assertIsNone(app.status("T-1")["cleanup"])
+        git("worktree", "unlock", str(path), folder=self.origin)
+        command = [sys.executable, "-B", "-m", "ad_build_log", "--db", str(self.db),
+                   "cleanup", "T-1"]
+        result = subprocess.run(command, cwd=HERE.parent, check=True, capture_output=True, text=True)
+        self.assertIn("Worktree removed", result.stdout)
+        archived = app.status("T-1")
+        self.assertFalse(path.exists())
+        self.assertNotIn(branch, git("worktree", "list", "--porcelain", folder=self.origin))
+        self.assertNotIn(branch, git("branch", "--list", branch, folder=self.origin))
+        self.assertEqual(git("rev-parse", archived["cleanup"]["archive_ref"], folder=self.origin).strip(), head)
+        self.assertEqual(app.cleanup("T-1"), archived["cleanup"]["finished"])
+        self.assertEqual(app.close("T-1", "Owner", "Reviewed"), decision)
+        self.assertEqual(archived["runs"][0]["id"], run_id)
+        self.assertIn(head, app.summary("T-1"))
+        with self.assertRaisesRegex(ValueError, "no active worktree"):
+            app.prepare("T-1")
+        with self.assertRaisesRegex(ValueError, "no active worktree"):
+            executor.start_run(app, "T-1", "fix")
 
     def test_malformed_final_is_not_a_success(self):
         app, run_id = self.run_mode("bad_final")
@@ -202,11 +328,10 @@ class ExecutorTests(unittest.TestCase):
                             for e in executor.events(app, run_id)))
         db = Acceptance(self.db, initialize=False).db
         self.addCleanup(db.close)
-        state = executor.RunState()
+        state = executor.RunState(self.protocol)
         parser_run = self.dummy_run(db)
         with db:
-            for line in (b'{"type":"turn.completed"}', b'{"type":"turn.failed","error":7}',
-                         b'{"type":"item.completed","item":[1]}'):
+            for line in self.malformed_events:
                 executor.consume_line(db, parser_run, state, line)
         self.assertEqual(state.finals, [])
         self.assertEqual(len(state.protocol), 3)
@@ -244,6 +369,40 @@ class ExecutorTests(unittest.TestCase):
         run = self.run_row(app, run_id)
         self.assertEqual(run["status"], "stop_unconfirmed", run["reason"])
         self.assertLess(time.monotonic() - started, 15, "the panel kept polling after a failed stop")
+
+
+class ClaudeExecutorTests(ExecutorTests):
+    protocol = "claude"
+    fake = HERE / "fake_claude.py"
+    terminal_event = b'{"type":"system","subtype":"init","session_id":"split"}\n'
+    terminal_type = "thread.started"
+    malformed_events = (
+        b'{"type":"result","subtype":"success","is_error":false}',
+        b'{"type":"result","subtype":"error_during_execution","is_error":true,"errors":7}',
+        b'{"type":"assistant","message":{"content":7}}',
+    )
+
+    def test_rate_limit_event_only_classifies_failed_run(self):
+        app = self.app()
+        state = executor.RunState(self.protocol)
+        run = self.dummy_run(app.db)
+        event = b'{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
+        executor.consume_line(app.db, run, state, event)
+        self.assertEqual(executor.classify(state, 1, False, False, False)[0], "quota")
+        self.assertEqual(executor.classify(state, 0, False, False, False)[0], "incomplete")
+        final = {"type": "result", "subtype": "success", "is_error": False, "result": "Recovered",
+                 "usage": {"input_tokens": 1, "output_tokens": 2}}
+        executor.consume_line(app.db, run, state, json.dumps(final).encode())
+        self.assertEqual(executor.classify(state, 0, False, False, False)[0], "completed")
+
+    def test_codex_final_cannot_finish_a_claude_run(self):
+        app = self.app()
+        state = executor.RunState(self.protocol)
+        run = self.dummy_run(app.db)
+        event = b'{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+        executor.consume_line(app.db, run, state, event)
+        self.assertEqual(executor.classify(state, 0, False, False, False)[0], "incomplete")
+        self.assertEqual(executor.events(app, run)[0]["type"], "unknown")
 
 
 if __name__ == "__main__":

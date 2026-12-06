@@ -26,6 +26,7 @@
             <button class="primary" id="run">Run executor</button>
             <button id="check">Check</button>
             <button id="close">Accept and close</button>
+            <button id="cleanup" hidden>Clean up worktree</button>
             <button id="handoff">Hand off</button>
             <button id="latest" hidden>Check window</button>
             <button id="latest-run" hidden>Executor window</button>
@@ -47,6 +48,17 @@
       <label>JSON brief<textarea id="brief" rows="13" required spellcheck="false"></textarea></label>
       <p class="dialog-error" role="alert" hidden></p>
       <div class="actions"><button class="primary">Create</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="cleanup-dialog" aria-labelledby="cleanup-title">
+    <form id="cleanup-form">
+      <h2 id="cleanup-title">Clean up worktree?</h2>
+      <p>This removes the worktree and its branch. The accepted commit and card history stay available.</p>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" data-dismiss autofocus>Cancel</button>
+        <button class="primary">Clean up worktree</button>
+      </div>
     </form>
   </dialog>
   <dialog id="decision-dialog">

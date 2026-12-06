@@ -14,9 +14,11 @@ const runStatuses = {
   quota: "Quota or rate limit", auth: "No access to the CLI", incomplete: "No final event; needs a look",
   timeout: "Time limit exceeded", stopped: "Stopped by the owner", stop_unconfirmed: "Stop not confirmed",
   launch_error: "Launch error", internal_error: "Could not save the result", interrupted: "Run interrupted",
+  lingering: "The executor left child processes",
 };
 const attemptLabel = (attempt) => attempt.outcome || statuses[attempt.status];
 let token, report, active, decision, summary, file, rendered, execActive;
+let refreshRevision = 0;
 let selected = sessionStorage.getItem("adbl-card");
 let tab = "brief";
 
@@ -93,8 +95,9 @@ function formatTime(value) {
 async function refresh() {
   const id = selected;
   if (!id) return;
+  const revision = ++refreshRevision;
   const current = await api("task", {task: id});
-  if (selected !== id) return;
+  if (selected !== id || revision !== refreshRevision) return;
   report = current;
   $("empty").hidden = true;
   $("card").hidden = false;
@@ -105,8 +108,10 @@ async function refresh() {
   $("status").textContent = (current.closed ? "Accepted" : "Open") +
     (latest ? " · " + attemptLabel(latest) : " · Not checked yet") +
     criteriaSummary(current.criteria, current.closed) +
-    (lastRun ? " · Executor: " + runStatuses[lastRun.status] : "");
-  $("check").disabled = Boolean(current.tree_blocker);
+    (lastRun ? " · Executor: " + runStatuses[lastRun.status] : "") +
+    (current.usage?.total.runs ? " · " + usageLine(current.usage.total) : "");
+  $("check").disabled = Boolean(current.tree_blocker || current.cleanup);
+  $("cleanup").hidden = !current.worktree || Boolean(current.cleanup?.finished);
   $("run").disabled = Boolean(current.tree_blocker) || current.closed || !current.executors.length;
   $("latest-run").hidden = !lastRun;
   $("close").disabled = current.closed || Boolean(current.tree_blocker) ||
@@ -160,6 +165,24 @@ function renderContent() {
     for (const item of report.criteria) list.append(node("li", item.id + " · " + item.label));
     content.append(list);
   } else if (tab === "history") {
+    if (report.cleanup) {
+      const cleanup = report.cleanup;
+      content.append(node("p", cleanup.finished
+        ? "Worktree and branch removed · " + formatTime(cleanup.finished)
+        : "Cleanup pending. Use Clean up worktree to retry."));
+      if (cleanup.finished) content.append(node("p", "Accepted commit · " + cleanup.head));
+    }
+    if (report.usage?.total.runs) {
+      content.append(node("h3", "Agent usage"));
+      content.append(node("p", usageLine(report.usage.total)));
+      const names = Object.keys(report.usage.executors);
+      if (names.length > 1) {
+        for (const name of names) content.append(node("p", name + " · " + usageLine(report.usage.executors[name])));
+      }
+      if (report.usage.total.cost === null && report.usage.total.notes.length) {
+        content.append(node("p", "No cost: " + report.usage.total.notes.join("; ")));
+      }
+    }
     content.append(node("h3", "Executor runs"));
     if (!report.runs.length) content.append(node("p", "No executor runs yet."));
     for (const run of [...report.runs].reverse()) {
@@ -281,6 +304,16 @@ function usageText(usage) {
     value("output_tokens") + " tokens";
 }
 
+function usageLine(usage) {
+  const number = (value) => value.toLocaleString("en-US");
+  let text = "Agent usage: " + usage.runs + (usage.runs === 1 ? " run" : " runs") +
+    " · input " + number(usage.input_tokens) + " (cached " + number(usage.cached_input_tokens) +
+    ") · output " + number(usage.output_tokens);
+  if (usage.cost !== null) text += " · $" + usage.cost.toFixed(4);
+  if (usage.runs_without_usage) text += " · " + usage.runs_without_usage + " without usage data";
+  return text;
+}
+
 function criteriaSummary(criteria, closed) {
   const names = {confirmed: "confirmed", failed: "failed", stale: "stale",
     protected: closed ? "test changed, accepted after manual review" : "test changed, manual review needed", unchecked: "not checked"};
@@ -392,11 +425,15 @@ $("exec-dialog").addEventListener("close", () => {
 });
 $("run").onclick = () => {
   message(null, $("start-dialog"));
-  $("executor").replaceChildren(...report.executors.map((name) => {
-    const option = node("option", name);
+  const select = $("executor");
+  const previous = select.value;
+  const labels = {codex: "Codex CLI", claude: "Claude Code"};
+  select.replaceChildren(...report.executors.map((name) => {
+    const option = node("option", Object.hasOwn(labels, name) ? labels[name] : name);
     option.value = name;
     return option;
   }));
+  if (report.executors.includes(previous)) select.value = previous;
   $("note").value = "";
   $("start-dialog").showModal();
 };
@@ -429,6 +466,11 @@ $("check").onclick = () => perform(async () => {
   } finally { await refresh(); }
 });
 $("close").onclick = () => openDecision();
+$("cleanup").onclick = () => {
+  const dialog = $("cleanup-dialog");
+  message(null, dialog);
+  dialog.showModal();
+};
 $("latest").onclick = () => perform(() => showRun(selected, report.attempts.at(-1).id));
 $("handoff").onclick = () => perform(async () => {
   const task = selected;
@@ -452,6 +494,13 @@ submit("start-form", async () => {
   await refresh();
   await showExec(task, result.run);
 });
+submit("cleanup-form", async () => {
+  await api("cleanup", {}, {task: selected});
+  $("cleanup-dialog").close();
+  $("tab-history").click();
+  $("tab-history").focus();
+  await refresh();
+});
 submit("decision-form", async () => {
   const values = {who: $("who").value, basis: $("basis").value};
   const unchecked = [...$("manual").querySelectorAll("input[type=checkbox]:not(:checked)")];
@@ -465,9 +514,9 @@ submit("decision-form", async () => {
     task: decision.task, fingerprint: decision.fingerprint, ...values,
     manual: [...$("manual").querySelectorAll("input:checked")].map((item) => item.value),
   });
-  $("decision-dialog").close();
   tab = "history";
   await refresh();
+  $("decision-dialog").close();
 });
 submit("summary-form", async () => {
   await api("summary", {}, {task: summary.task, fingerprint: summary.fingerprint,
@@ -492,13 +541,21 @@ async function initialize() {
   else if (latest?.status === "running") await showRun(selected, latest.id);
 }
 
-perform(initialize);
 async function poll() {
   try {
+    // Some embedded browsers never send the dialog "close" event: a closed window must not keep polling.
+    if (active && !$("run-dialog").open) {
+      active = undefined;
+      sessionStorage.removeItem("adbl-run");
+    }
+    if (execActive && !$("exec-dialog").open) {
+      execActive = undefined;
+      sessionStorage.removeItem("adbl-exec");
+    }
     if (execActive) await pollExec();
     else if (active) await pollRun();
     else if (selected && !document.querySelector("dialog[open]")) await refresh();
   } catch (error) { message(error); }
   finally { setTimeout(poll, active || execActive ? 650 : 3500); }
 }
-setTimeout(poll, 650);
+perform(initialize).finally(() => setTimeout(poll, 650));
