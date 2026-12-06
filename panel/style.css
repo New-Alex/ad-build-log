@@ -1,0 +1,61 @@
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #e7eaf0;
+  background: #10141d;
+  color-scheme: dark;
+  --muted: #a8b3c6;
+  --line: #303b4f;
+  --surface: #1a2230;
+  --accent: #afd8ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+.bar { padding: 1rem 1.5rem; display: flex; gap: 1rem; align-items: baseline; border-bottom: 1px solid var(--line); }
+.bar span, #identity { color: var(--muted); }
+.layout { display: grid; grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr); min-height: calc(100vh - 3.5rem); }
+aside { padding: 1.25rem; border-right: 1px solid var(--line); }
+main { padding: clamp(1rem, 3vw, 2.5rem); min-width: 0; max-width: 78rem; }
+.queue, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.queue { justify-content: space-between; margin-bottom: .75rem; }
+h1 { font-size: 1.15rem; margin: 0; }
+h2 { margin: .5rem 0 1rem; font-size: clamp(1.4rem, 2.6vw, 2rem); }
+h3 { font-size: 1rem; }
+p, li, button { overflow-wrap: anywhere; }
+button, input, textarea { font: inherit; }
+button { color: inherit; background: var(--surface); border: 1px solid var(--line); padding: .55rem .8rem; border-radius: .35rem; cursor: pointer; }
+button:not(:disabled):hover, button[aria-current="true"] { border-color: var(--accent); }
+button:disabled { opacity: .47; cursor: default; }
+.primary { color: #14283a; background: var(--accent); border-color: var(--accent); font-weight: 650; }
+a, .link { color: var(--accent); }
+.link { background: none; border: 0; text-decoration: underline; padding: .25rem; text-align: start; }
+#tasks button { display: block; width: 100%; text-align: left; margin: .4rem 0; }
+.card-head { padding: 1rem 1.25rem 1.4rem; border: 1px solid var(--line); background: var(--surface); border-radius: .65rem; }
+#identity { margin: 0; font-size: .9rem; }
+.tabs { display: flex; flex-wrap: wrap; margin: 1rem 0; border-bottom: 1px solid var(--line); }
+.tabs button { background: transparent; border-color: transparent; border-radius: 0; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); }
+.entry { padding: .85rem; border: 1px solid var(--line); border-radius: .4rem; margin: .6rem 0; }
+.entry p { margin: .45rem 0; }
+.confirmed { color: #a3e0be; }
+.failed, #error, .dialog-error { color: #ffb9b9; }
+.stale, .protected { color: #ffdd95; }
+pre { background: #111821; border: 1px solid var(--line); border-radius: .35rem; padding: .75rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 1px solid var(--line); border-radius: .7rem; padding: 1.25rem; background: var(--surface); }
+dialog::backdrop { background: #070b13c7; }
+label { display: block; margin: .6rem 0; }
+textarea, input:not([type=checkbox]) { width: 100%; margin: .35rem 0; border: 1px solid var(--line); border-radius: .3rem; background: #111821; padding: .55rem; }
+textarea { resize: vertical; }
+select { font: inherit; width: 100%; margin: .35rem 0; padding: .5rem; color: inherit; background: #111821; border: 1px solid var(--line); border-radius: .3rem; }
+.events { list-style: none; padding: 0; margin: .75rem 0; max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: .35rem; }
+.events li { display: grid; grid-template-columns: 2.5rem 5.5rem minmax(0, 1fr); gap: .5rem; padding: .35rem .6rem; border-bottom: 1px solid var(--line); font-size: .92rem; }
+.events li span:first-child, .events li time { color: var(--muted); }
+.events li[data-type="protocol_error"], .events li[data-type="turn.failed"], .events li[data-type="error"] { color: #ffb9b9; }
+.events li[data-type="agent_message"] { color: #ffdd95; white-space: pre-wrap; }
+.events li[data-type="result"], .events li[data-type="check"] { color: var(--accent); font-weight: 600; }
+@media (max-width: 700px) { .events li { grid-template-columns: 2rem minmax(0, 1fr); } .events li time { display: none; } }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 700px) {
+  .layout { display: block; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+}

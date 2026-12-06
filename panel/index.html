@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AD Build Log</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="bar"><strong>AD Build Log</strong><span>Local acceptance</span></header>
+  <div class="layout">
+    <aside>
+      <div class="queue"><h1>Cards</h1><button id="new" type="button">New card</button></div>
+      <nav id="tasks" aria-label="Cards"></nav>
+    </aside>
+    <main>
+      <p id="error" role="alert" hidden></p>
+      <p id="empty">Create a card from a JSON brief to start checking.</p>
+      <section id="card" hidden>
+        <div class="card-head">
+          <p id="identity"></p>
+          <h2 id="goal"></h2>
+          <p id="status"></p>
+          <div class="actions">
+            <button class="primary" id="run">Run executor</button>
+            <button id="check">Check</button>
+            <button id="close">Accept and close</button>
+            <button id="handoff">Hand off</button>
+            <button id="latest" hidden>Check window</button>
+            <button id="latest-run" hidden>Executor window</button>
+          </div>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Card sections">
+          <button id="tab-brief" role="tab" aria-controls="content" data-tab="brief">Brief</button>
+          <button id="tab-history" role="tab" aria-controls="content" data-tab="history">History</button>
+          <button id="tab-diff" role="tab" aria-controls="content" data-tab="diff">Changes</button>
+          <button id="tab-review" role="tab" aria-controls="content" data-tab="review">Review</button>
+        </div>
+        <div id="content" role="tabpanel" tabindex="0"></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="new-dialog">
+    <form id="new-form">
+      <h2>New card</h2>
+      <label>JSON brief<textarea id="brief" rows="13" required spellcheck="false"></textarea></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary">Create</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="decision-dialog">
+    <form id="decision-form">
+      <h2 id="decision-title">Accept and close</h2>
+      <div id="manual"></div>
+      <label>Reviewed by<input id="who" required></label>
+      <label>Basis<textarea id="basis" required rows="4"></textarea></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary">Confirm</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="summary-dialog">
+    <form id="summary-form">
+      <h2>Hand off the task</h2>
+      <label>Markdown summary<textarea id="summary" required rows="17" spellcheck="false"></textarea></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary">Save summary</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="start-dialog">
+    <form id="start-form">
+      <h2>Run executor</h2>
+      <p>The executor works in this card's own Git worktree and uses the selected CLI's quota. When it finishes, the panel runs the check.</p>
+      <label>Executor<select id="executor" required></select></label>
+      <label>Note to the brief (optional)<textarea id="note" rows="4" maxlength="4000"></textarea></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary">Run</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="exec-dialog">
+    <h2 id="exec-title">Executor</h2>
+    <p id="exec-meta"></p>
+    <p id="exec-result" role="status"></p>
+    <p class="dialog-error" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="exec-stop">Stop</button><button type="button" id="exec-check" hidden>Open check</button></div>
+    <ol id="exec-events" class="events" aria-live="polite"></ol>
+    <details><summary>Executor stderr</summary><pre id="exec-stderr"></pre></details>
+    <button type="button" data-dismiss>Close</button>
+  </dialog>
+  <dialog id="run-dialog">
+    <h2 id="run-title">Check window</h2>
+    <p id="run-result" role="status"></p>
+    <h3>Standard output</h3><pre id="stdout"></pre>
+    <h3>Errors and test results</h3><pre id="stderr"></pre>
+    <button type="button" data-dismiss>Close</button>
+  </dialog>
+</body>
+</html>
