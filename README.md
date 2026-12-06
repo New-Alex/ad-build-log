@@ -83,11 +83,11 @@ To run an agent from a card, add an `executors` section:
 
 `{workdir}` becomes the card worktree. The brief and the rules go to the agent on standard input. On Windows point to the native `codex.exe`, not the npm wrapper.
 
-Run statuses: `completed`, `failed`, `quota`, `auth`, `incomplete`, `timeout`, `stopped`, `stop_unconfirmed`.
+Run statuses: `running`, `completed`, `failed`, `quota`, `auth`, `incomplete`, `timeout`, `stopped`, `stop_unconfirmed`, `launch_error`, `internal_error`, `interrupted`.
 
 ## Command line
 
-The core also works without the browser:
+The core also works without the browser. Here the brief needs one more field, `"config": "./checks.json"`, a path relative to the brief file (the panel fills it in from `--config`).
 
 ```powershell
 cd core
@@ -98,7 +98,7 @@ python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite close T-12 --who 
 python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite summary T-12
 ```
 
-`check` exits with 0 when the command passed and every criterion is confirmed, 1 when the check failed, 2 on timeout, changed inputs or a launch error. `close --manual C1` records that you reviewed the changed test of C1. After an unconfirmed stop, make sure the processes are gone and run `resolve-stop <attempt> --who ... --basis ...`.
+`check` exits with 0 when the command passed and no criterion failed, 1 when the check failed, 2 on timeout, changed inputs or a launch error. A run can pass with a changed test, so look at `status` before closing: such criteria are `protected`. `close --manual C1` records that you reviewed the changed test of C1. After an unconfirmed stop, make sure the processes are gone and run `resolve-stop <attempt> --who ... --basis ...`.
 
 ## Tests
 
