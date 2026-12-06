@@ -5,3 +5,6 @@ __pycache__/
 *.sqlite-wal
 *.logs/
 *.worktrees/
+build/
+dist/
+*.egg-info/

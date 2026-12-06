@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ad-build-log"
+dynamic = ["version"]
+description = "Local task panel for Windows: cards with test-based acceptance criteria and Codex CLI runs in Git worktrees"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Alexander Domnichev" }]
+dependencies = []
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Environment :: Web Environment",
+]
+
+[project.urls]
+Homepage = "https://github.com/New-Alex/ad-build-log"
+
+[project.scripts]
+ad-build-log = "ad_build_log.cli:main"
+
+[tool.setuptools]
+packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.panel", "ad_build_log.example"]
+
+[tool.setuptools.package-dir]
+"ad_build_log.core" = "core"
+"ad_build_log.panel" = "panel"
+"ad_build_log.example" = "example"
+
+[tool.setuptools.package-data]
+"ad_build_log.panel" = ["index.html", "app.js", "style.css"]
+"ad_build_log.example" = ["README.md", "tests/*.py"]
+
+[tool.setuptools.dynamic]
+version = { attr = "ad_build_log.__version__" }

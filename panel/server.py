@@ -240,12 +240,12 @@ class Request(BaseHTTPRequestHandler):
         return None
 
 
-def main():
-    parser = argparse.ArgumentParser(description="AD Build Log local task panel")
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="AD Build Log local task panel")
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     with Panel(args.port, args.db, args.config) as server:
         print(server.origin, flush=True)
         try:

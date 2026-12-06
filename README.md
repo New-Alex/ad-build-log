@@ -18,21 +18,28 @@ Python 3.14 standard library and SQLite, no dependencies. The UI is a small page
 
 ## Install
 
-Requires Windows 10 or 11, Python 3.14 and Git. There are no packages to install: get the code and run it from the folder.
+Requires Windows 10 or 11, Python 3.14 and Git. The program has no dependencies outside the standard library.
+
+With [pipx](https://pipx.pypa.io/):
 
 ```powershell
-git clone https://github.com/New-Alex/ad-build-log.git
-cd ad-build-log
+pipx install git+https://github.com/New-Alex/ad-build-log
 ```
 
-You can also download the ZIP from the green Code button on GitHub and unpack it.
+Or with pip into a virtual environment of your choice:
+
+```powershell
+python -m pip install git+https://github.com/New-Alex/ad-build-log
+```
+
+Both give you the `ad-build-log` command. To run from a clone without installing, use `python -m ad_build_log` in the repository folder instead of `ad-build-log`.
 
 ## Quick start
 
 Build the sample repository first:
 
 ```powershell
-python example\make_example.py C:\ad-build-log-demo\repo
+ad-build-log example C:\ad-build-log-demo\repo
 ```
 
 Create `C:\ad-build-log-demo\checks.json`:
@@ -53,7 +60,7 @@ Create `C:\ad-build-log-demo\checks.json`:
 Start the panel:
 
 ```powershell
-python -B panel\server.py --db C:\ad-build-log-demo\cards.sqlite --config C:\ad-build-log-demo\checks.json
+ad-build-log panel --db C:\ad-build-log-demo\cards.sqlite --config C:\ad-build-log-demo\checks.json
 ```
 
 Open the printed address (`http://127.0.0.1:8765` by default), click **New card** and paste a brief:
@@ -101,17 +108,18 @@ Run statuses: `running`, `completed`, `failed`, `quota`, `auth`, `incomplete`, `
 The core also works without the browser. Here the brief needs one more field, `"config": "./checks.json"`, a path relative to the brief file (the panel fills it in from `--config`).
 
 ```powershell
-cd core
-python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite create C:\ad-build-log-demo\brief.json
-python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite check T-12
-python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite status T-12
-python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite close T-12 --who "Owner" --basis "Reviewed the diff and tests"
-python -B acceptance.py --db C:\ad-build-log-demo\cards.sqlite summary T-12
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite create C:\ad-build-log-demo\brief.json
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite check T-12
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite status T-12
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite close T-12 --who "Owner" --basis "Reviewed the diff and tests"
+ad-build-log --db C:\ad-build-log-demo\cards.sqlite summary T-12
 ```
 
-`check` exits with 0 when the command passed and no criterion failed, 1 when the check failed, 2 on timeout, changed inputs or a launch error. A run can pass with a changed test, so look at `status` before closing: such criteria are `protected`. `close --manual C1` records that you reviewed the changed test of C1. After an unconfirmed stop, make sure the processes are gone and run `resolve-stop <attempt> --who ... --basis ...`.
+`ad-build-log --help` lists the commands. `check` exits with 0 when the command passed and no criterion failed, 1 when the check failed, 2 on timeout, changed inputs or a launch error. A run can pass with a changed test, so look at `status` before closing: such criteria are `protected`. `close --manual C1` records that you reviewed the changed test of C1. After an unconfirmed stop, make sure the processes are gone and run `resolve-stop <attempt> --who ... --basis ...`.
 
 ## Tests
+
+From a clone:
 
 ```powershell
 python -B -m unittest discover -s core -v

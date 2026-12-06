@@ -721,10 +721,10 @@ class Acceptance:
             return {"body": body, "fingerprint": report["fingerprint"]}
 
 
-def main():
+def main(argv=None, prog=None):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="AD Build Log acceptance core")
+    parser = argparse.ArgumentParser(prog=prog, description="AD Build Log acceptance core")
     parser.add_argument("--db", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("create").add_argument("brief", type=Path)
@@ -739,7 +739,7 @@ def main():
     release.add_argument("attempt", type=int)
     release.add_argument("--who", required=True)
     release.add_argument("--basis", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     app = None
     try:
         if args.command == "create":
