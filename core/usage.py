@@ -6,6 +6,7 @@ gives prices per million tokens; the code has no prices of its own.
 """
 
 import json
+import math
 from pathlib import Path
 
 PRICE_KEYS = ("input", "cached_input", "output")
@@ -25,7 +26,7 @@ def read_prices(config_path, executor):
     prices = {}
     for key in PRICE_KEYS:
         value = raw.get(key, raw.get("input") if key == "cached_input" else None)
-        if type(value) not in (int, float) or value < 0:
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             return None, "invalid prices"
         prices[key] = float(value)
     return prices, None
@@ -38,6 +39,11 @@ def empty():
 
 def add_run(total, usage, prices, note=None):
     total["runs"] += 1
+    if prices is None:
+        # An executor without prices hides the money total even if this run reported no usage.
+        total["priced"] = False
+        if note and note not in total["notes"]:
+            total["notes"].append(note)
     if not usage:
         total["runs_without_usage"] += 1
         return
@@ -48,9 +54,6 @@ def add_run(total, usage, prices, note=None):
     total["cached_input_tokens"] += cached
     total["output_tokens"] += tokens_out
     if prices is None:
-        total["priced"] = False
-        if note and note not in total["notes"]:
-            total["notes"].append(note)
         return
     total["cost"] += ((tokens_in - cached) * prices["input"] + cached * prices["cached_input"]
                       + tokens_out * prices["output"]) / 1_000_000
@@ -66,13 +69,15 @@ def merge(target, part):
 def finish(total):
     """Round the cost and drop it when some runs had no prices."""
     result = dict(total)
-    result["cost"] = round(total["cost"], 6) if total["priced"] and total["runs"] > total["runs_without_usage"] else None
+    cost = total["cost"]
+    known = total["priced"] and total["runs"] > total["runs_without_usage"] and math.isfinite(cost)
+    result["cost"] = round(cost, 6) if known else None
     return result
 
 
-def card_usage(db, task):
-    """Usage of all runs of one card: total and per executor."""
-    by_executor, prices_cache = {}, {}
+def collect(db, task, by_executor):
+    """Add the finished runs of one card to by_executor, unrounded."""
+    prices_cache = {}
     for row in db.execute("SELECT executor, usage FROM runs WHERE task=? AND status!='running' ORDER BY id",
                           (task["id"],)):
         name = row["executor"]
@@ -81,6 +86,12 @@ def card_usage(db, task):
         prices, reason = prices_cache[name]
         usage = json.loads(row["usage"]) if row["usage"] else None
         add_run(by_executor.setdefault(name, empty()), usage, prices, f"{name}: {reason}" if reason else None)
+
+
+def card_usage(db, task):
+    """Usage of all runs of one card: total and per executor."""
+    by_executor = {}
+    collect(db, task, by_executor)
     total = empty()
     for part in by_executor.values():
         merge(total, part)
@@ -102,11 +113,15 @@ def describe(usage):
 
 
 def _sum(db, cards):
-    total = empty()
+    """Totals over cards, summed before rounding."""
+    by_executor = {}
     for task in cards:
-        part = card_usage(db, task)["total"]
-        part = {**part, "cost": part["cost"] or 0.0,
-                "priced": part["cost"] is not None or part["runs"] == part["runs_without_usage"]}
+        part = {}
+        collect(db, task, part)
+        for name, value in part.items():
+            merge(by_executor.setdefault(name, empty()), value)
+    total = empty()
+    for part in by_executor.values():
         merge(total, part)
     return finish(total)
 

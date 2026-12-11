@@ -16,6 +16,7 @@ import sys
 from datetime import datetime, timezone
 from process_tree import process_alive, run_command
 import usage as agent_usage
+import pr_check
 
 
 SCHEMA = """
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     base TEXT NOT NULL, config TEXT NOT NULL, check_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS criteria (
-    task TEXT REFERENCES tasks(id), id TEXT, label TEXT NOT NULL, test TEXT,
+    task TEXT REFERENCES tasks(id), id TEXT, label TEXT NOT NULL, test TEXT, pr TEXT,
     PRIMARY KEY (task, id)
 );
 CREATE TABLE IF NOT EXISTS proposals (
@@ -67,14 +68,6 @@ CREATE TABLE IF NOT EXISTS attempt_owners (
 CREATE TABLE IF NOT EXISTS manifests (
     fingerprint TEXT PRIMARY KEY, head TEXT NOT NULL, check_json TEXT NOT NULL, files TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS worktrees (
-    task TEXT PRIMARY KEY REFERENCES tasks(id), origin TEXT NOT NULL, path TEXT NOT NULL,
-    branch TEXT NOT NULL, created TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cleanups (
-    task TEXT PRIMARY KEY REFERENCES tasks(id), head TEXT NOT NULL,
-    archive_ref TEXT NOT NULL, snapshot TEXT NOT NULL, finished TEXT
-);
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, task TEXT REFERENCES tasks(id), executor TEXT NOT NULL,
     started TEXT NOT NULL, finished TEXT, status TEXT NOT NULL, reason TEXT,
@@ -107,6 +100,11 @@ TEST_FOOTER = re.compile(
 )
 
 
+def pr_of(row):
+    """PR reference of a criterion; databases made before PR criteria have no such column."""
+    return row["pr"] if "pr" in row.keys() else None
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -137,6 +135,12 @@ def git_paths(output):
     return [os.fsdecode(path) for path in output.split(b"\0") if path]
 
 
+# Files that can turn a run green without touching a test file: shared fixtures, pytest
+# options such as -k filters or skip rules. A change to any of them needs the owner's review.
+ALWAYS_PROTECTED = ("tests/**", "conftest.py", "*/conftest.py", "pytest.ini", "*/pytest.ini",
+                    "pyproject.toml", "setup.cfg", "tox.ini")
+
+
 def changed_paths(repo, base):
     paths = set(git_paths(git(repo, "diff", "--no-renames", "--name-only", "-z", base, "--")))
     paths.update(git_paths(git(repo, "ls-files", "-o", "--exclude-standard", "-z")))
@@ -149,6 +153,19 @@ def changed_paths(repo, base):
             if actual != baseline_bytes(repo, base, filename):
                 paths.add(filename)
     return sorted(paths)
+
+
+PYTEST_FILES = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"}
+CACHE_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+
+
+def ignored_paths(repo):
+    """Files Git ignores. They are not in the diff, yet pytest still loads an ignored conftest.py.
+
+    Caches that every test run writes (__pycache__, .pytest_cache, *.pyc) are left out.
+    """
+    return [name for name in git_paths(git(repo, "ls-files", "-o", "-i", "--exclude-standard", "-z"))
+            if not CACHE_PARTS.intersection(name.split("/")) and not name.endswith((".pyc", ".pyo"))]
 
 
 def baseline_bytes(repo, base, filename):
@@ -247,7 +264,10 @@ def manifest_changes(old, new_head, new_check, new_records):
 
 def fingerprint_details(repo, check):
     head = git(repo, "rev-parse", "HEAD").strip().decode("ascii")
-    files = sorted(set(git_paths(git(repo, "ls-files", "-co", "--exclude-standard", "-z"))))
+    files = set(git_paths(git(repo, "ls-files", "-co", "--exclude-standard", "-z")))
+    # pytest loads these even when Git ignores them, so their content is part of what was checked.
+    files.update(name for name in ignored_paths(repo) if name.rsplit("/", 1)[-1] in PYTEST_FILES)
+    files = sorted(files)
     records = []
     for name in files:
         path = repo / name
@@ -329,6 +349,13 @@ class Acceptance:
         if initialize:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(criteria)")}
+            if "pr" not in columns:
+                self.db.execute("ALTER TABLE criteria ADD COLUMN pr TEXT")
+            runs = {row["name"] for row in self.db.execute("PRAGMA table_info(runs)")}
+            for column, kind in (("log_sha256", "TEXT"), ("log_size", "INTEGER"), ("log_protocol", "TEXT")):
+                if column not in runs:
+                    self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
 
     def task(self, task_id):
         row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -355,10 +382,10 @@ class Acceptance:
         criteria = brief["criteria"]
         if not isinstance(criteria, list) or not criteria:
             raise ValueError("At least one criterion is required")
-        protected = brief.get("protected", ["tests/**"])
+        protected = brief.get("protected", [])
         if not isinstance(protected, list):
             raise ValueError("protected: a list of paths or patterns is required")
-        protected = {"tests/**", *(require_text(pattern, "protected") for pattern in protected)}
+        protected = {*ALWAYS_PROTECTED, *(require_text(pattern, "protected") for pattern in protected)}
         with self.db:
             self.db.execute(
                 "INSERT INTO tasks VALUES (:id,:goal,:repo,:base,:config,:check_id)", task
@@ -369,9 +396,14 @@ class Acceptance:
                 test = criterion.get("test")
                 if test is not None:
                     require_text(test, "test")
-                self.db.execute("INSERT INTO criteria VALUES (?,?,?,?)", (
+                pr = criterion.get("pr")
+                if pr is not None:
+                    if test is not None:
+                        raise ValueError("A criterion uses either test or pr, not both")
+                    pr_check.parse_spec(pr)
+                self.db.execute("INSERT INTO criteria(task,id,label,test,pr) VALUES (?,?,?,?,?)", (
                     task_id, require_text(criterion["id"], "criterion.id"),
-                    require_text(criterion["label"], "criterion.label"), test,
+                    require_text(criterion["label"], "criterion.label"), test, pr,
                 ))
             for proposal in brief.get("proposals", []):
                 self.db.execute("INSERT INTO proposals(task,title,source) VALUES (?,?,?)", (
@@ -386,28 +418,7 @@ class Acceptance:
             json.dumps(records, ensure_ascii=False),
         ))
 
-    def run_blocker(self, repo):
-        row = self.db.execute("""
-            SELECT r.id,r.status,r.reason,r.owner_pid FROM runs r JOIN tasks t ON t.id=r.task
-            WHERE t.repo=? AND (r.status='running' OR (r.status='stop_unconfirmed' AND r.reviewed_by IS NULL))
-            ORDER BY r.id DESC LIMIT 1
-            """, (repo,)).fetchone()
-        if row is None:
-            return None
-        row = {**dict(row), "kind": "run"}
-        if row["status"] == "running":
-            if self.interrupted(row["owner_pid"]):
-                row["status"] = "interrupted"
-                row["reason"] = ("The panel exited while the executor was running. "
-                                 "Make sure the processes have stopped, then record a decision.")
-            else:
-                row["reason"] = f"Executor is running · run {row['id']}"
-        return row
-
     def tree_blocker(self, repo):
-        run = self.run_blocker(repo)
-        if run:
-            return run
         row = self.db.execute("""
             SELECT a.id,a.status,a.reason,o.pid FROM attempts a JOIN tasks t ON t.id=a.task
             LEFT JOIN tree_reviews r ON r.attempt=a.id
@@ -430,7 +441,6 @@ class Acceptance:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             task = self.task(task_id)
-            self.require_working_copy(task_id)
             repo = Path(task["repo"])
             check = read_check(task)
             logs = self.database.with_name(self.database.name + ".logs")
@@ -438,12 +448,9 @@ class Acceptance:
             logs.mkdir(exist_ok=True)
             blocker = self.tree_blocker(task["repo"])
             if blocker:
-                if blocker["kind"] == "run" and blocker["status"] == "running":
-                    raise ValueError(f"Executor is still running · run {blocker['id']}")
                 if blocker["status"] == "running":
                     raise ValueError(f"A check is already running · attempt {blocker['id']}")
-                unit = "executor run" if blocker["kind"] == "run" else "attempt"
-                raise ValueError(f"Stop not confirmed · resolve {unit} {blocker['id']} first")
+                raise ValueError(f"Stop not confirmed · resolve attempt {blocker['id']} first")
             before, head, records = fingerprint_details(repo, check)
             self.remember_manifest(before, head, check, records)
             attempt = self.db.execute(
@@ -487,7 +494,12 @@ class Acceptance:
                            if exit_code in (0, 1) and TEST_FOOTER.search(output) else {})
                 for criterion in self.criteria(task_id):
                     test = criterion["test"]
-                    if test is None:
+                    if pr_of(criterion):
+                        details, raw, passed = pr_check.evidence(pr_of(criterion))
+                        saved = stdout.with_name(f"{attempt}.pr-{criterion['id']}.json")
+                        saved.write_text(raw, encoding="utf-8")
+                        details["output"] = str(saved)
+                    elif test is None:
                         details = {"exit_code": exit_code}
                         passed = exit_code == 0
                     else:
@@ -508,21 +520,9 @@ class Acceptance:
     def run(self, task_id):
         return self.execute(self.prepare(task_id))
 
-    def resolve_stop(self, attempt, who, basis, kind="check"):
+    def resolve_stop(self, attempt, who, basis):
         require_text(who, "who")
         require_text(basis, "basis")
-        if kind == "run":
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                row = self.db.execute("SELECT status,owner_pid FROM runs WHERE id=?", (attempt,)).fetchone()
-                interrupted = row and row["status"] == "running" and self.interrupted(row["owner_pid"])
-                if not interrupted and (row is None or row["status"] != "stop_unconfirmed"):
-                    raise ValueError("Needs an interrupted run or a run with an unconfirmed stop")
-                self.db.execute("""
-                    UPDATE runs SET status=CASE status WHEN 'running' THEN 'interrupted' ELSE status END,
-                    finished=COALESCE(finished, ?), reviewed_by=?, review_basis=? WHERE id=?
-                    """, (now(), who, basis, attempt))
-            return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute("""
@@ -538,107 +538,18 @@ class Acceptance:
                     """, (now(), "Attempt interrupted, the owner checked the stop", attempt))
             self.db.execute("INSERT INTO tree_reviews VALUES (?,?,?,?)", (attempt, who, basis, now()))
 
-    def require_working_copy(self, task_id):
-        if self.db.execute("SELECT 1 FROM cleanups WHERE task=?", (task_id,)).fetchone():
-            raise ValueError("This card has no active worktree. See Cleanup in its history.")
-
-    def cleanup(self, task_id):
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            task = self.task(task_id)
-            record = self.db.execute("SELECT * FROM cleanups WHERE task=?", (task_id,)).fetchone()
-            if record and record["finished"]:
-                return record["finished"]
-            worktree = self.db.execute("SELECT * FROM worktrees WHERE task=?", (task_id,)).fetchone()
-            if worktree is None:
-                raise ValueError("Cleanup requires a card worktree")
-            path = Path(worktree["path"])
-            origin = Path(worktree["origin"])
-            branch = worktree["branch"]
-            key = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:10]
-            expected = self.database.with_name(self.database.name + ".worktrees") / f"card-{key}"
-            if path.resolve() != expected or str(path) != task["repo"] or branch != f"adbl/card-{key}":
-                raise ValueError("Cleanup refused: the worktree does not match the card")
-            blocker = self.tree_blocker(task["repo"])
-            if blocker:
-                raise ValueError("Cleanup refused: a run or check is active, or a stop needs review")
-            if record is None:
-                if not self.db.execute("SELECT 1 FROM decisions WHERE task=?", (task_id,)).fetchone():
-                    raise ValueError("Close the card before cleanup")
-                self.check_cleanup_tree(path, branch)
-                report = self.snapshot(task_id)
-                if not report["closed"]:
-                    raise ValueError("Close the card on its current version before cleanup")
-                head = git(path, "rev-parse", "HEAD").strip().decode("ascii")
-                archive = f"refs/adbl/accepted/{key}/{head}"
-                self.db.execute("INSERT INTO cleanups VALUES (?,?,?,?,NULL)",
-                                (task_id, head, archive, json.dumps(report, ensure_ascii=False)))
-        # Record the intent first so an interrupted cleanup can finish without the worktree.
-        try:
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                record = self.db.execute("SELECT * FROM cleanups WHERE task=?", (task_id,)).fetchone()
-                if record["finished"]:
-                    return record["finished"]
-                head, archive = record["head"], record["archive_ref"]
-                branch_ref = f"refs/heads/{branch}"
-                refs = dict(line.split() for line in git(
-                    origin, "for-each-ref", "--format=%(refname) %(objectname)", archive, branch_ref
-                ).decode("ascii").splitlines())
-                if refs.get(archive, head) != head or refs.get(branch_ref, head) != head:
-                    raise ValueError("Cleanup refused: the branch or archive ref changed")
-                if path.exists():
-                    self.check_cleanup_tree(path, branch)
-                    report = json.loads(record["snapshot"])
-                    if fingerprint(path, read_check(task)) != report["fingerprint"]:
-                        raise ValueError("Cleanup refused: the worktree changed since acceptance")
-                if archive not in refs:
-                    git(origin, "update-ref", archive, head, "0" * len(head))
-                if path.exists():
-                    git(origin, "worktree", "remove", "--", str(path))
-                if branch_ref in refs:
-                    entries = git_paths(git(origin, "worktree", "list", "--porcelain", "-z"))
-                    if f"branch {branch_ref}" in entries:
-                        raise ValueError("Cleanup refused: the branch is checked out in another worktree")
-                    git(origin, "update-ref", "-d", branch_ref, head)
-                finished = now()
-                self.db.execute("UPDATE cleanups SET finished=? WHERE task=?", (finished, task_id))
-                return finished
-        except (OSError, ValueError, subprocess.CalledProcessError):
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                if path.exists():
-                    self.db.execute("DELETE FROM cleanups WHERE task=? AND finished IS NULL",
-                                    (task_id,))
-            raise
-
-    @staticmethod
-    def check_cleanup_tree(path, branch):
-        if git(path, "symbolic-ref", "HEAD").strip().decode("ascii") != f"refs/heads/{branch}":
-            raise ValueError("Cleanup refused: the worktree is on a different branch")
-        index = git_paths(git(path, "ls-files", "-v", "-z"))
-        if any(record[0].islower() or record[0] == "S" for record in index):
-            raise ValueError("Cleanup refused: Git is configured to skip changes to some files")
-        if git(path, "status", "--porcelain", "--untracked-files=all", "--ignored"):
-            raise ValueError("Cleanup refused: the worktree contains uncommitted or ignored files")
-
-    def snapshot(self, task_id):
+    def snapshot(self, task_id, fresh=False):
         task = self.task(task_id)
-        archived = self.db.execute("SELECT * FROM cleanups WHERE task=?", (task_id,)).fetchone()
-        if archived:
-            report = json.loads(archived["snapshot"])
-            report["cleanup"] = {key: archived[key] for key in ("head", "archive_ref", "finished")}
-            report["usage"] = agent_usage.card_usage(self.db, dict(task))
-            return report
         check = read_check(task)
         repo = Path(task["repo"])
         current, current_head, current_records = fingerprint_details(repo, check)
         files = changed_paths(repo, task["base"])
         definitions = list(self.criteria(task_id))
-        patterns = [row["pattern"] for row in self.db.execute(
-            "SELECT pattern FROM protections WHERE task=?", (task_id,)
-        )] or ["tests/**"]
-        guarded = {name for name in files if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)}
+        # Cards made by an older version stored only their own list: the defaults apply to them too.
+        patterns = sorted({*ALWAYS_PROTECTED, *(row["pattern"] for row in self.db.execute(
+            "SELECT pattern FROM protections WHERE task=?", (task_id,)))})
+        guarded = {name for name in [*files, *ignored_paths(repo)]
+                   if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)}
         named = named_test_paths(repo, task["base"], files,
                                  {row["test"] for row in definitions if row["test"]})
         attempts = [dict(row) for row in self.db.execute(
@@ -652,7 +563,8 @@ class Acceptance:
         changes_cache = {}
         criteria = []
         for row in definitions:
-            protected = sorted(guarded | named.get(row["test"], set()))
+            pr = pr_of(row)
+            protected = [] if pr else sorted(guarded | named.get(row["test"], set()))
             proof = evidence.get(row["id"])
             state = "unchecked"
             reason = (latest["reason"] or latest["status"]) if latest else None
@@ -670,11 +582,22 @@ class Acceptance:
                     reason = ("Files changed after the check: " + ", ".join(changed_since[:12])
                               + (f" and {len(changed_since) - 12} more" if len(changed_since) > 12 else "")
                               if changed_since else "Files, HEAD or the check set changed after the check")
+                elif proof["passed"] and pr:
+                    try:
+                        notes = pr_check.changed(proof["details"], pr_check.current(pr, fresh))
+                    except pr_check.PrError as error:
+                        notes = None
+                        state, reason = "stale", f"Could not re-read the PR: {error}"
+                    if notes:
+                        state, reason, changed_since = "stale", "Changed on GitHub after the check: " + "; ".join(notes), notes
+                    elif notes is not None:
+                        state, reason = "confirmed", None
                 elif proof["passed"] and protected:
                     state, reason = "protected", "Check files differ from the card base"
                 else:
                     state = "confirmed" if proof["passed"] else "failed"
-                    reason = None if proof["passed"] else "The check output does not confirm the criterion"
+                    reason = None if proof["passed"] else (
+                        proof["details"].get("reason") if pr else "The check output does not confirm the criterion")
             criteria.append({**dict(row), "state": state, "label_state": STATES[state],
                              "reason": reason, "evidence": proof, "protected_files": protected,
                              "changed_since": changed_since})
@@ -698,16 +621,14 @@ class Acceptance:
             } and all(row["state"] in ("confirmed", "protected") for row in criteria)
         blocker = self.tree_blocker(task["repo"])
         runs = [dict(row) for row in self.db.execute("""
-            SELECT id,executor,started,finished,status,reason,exe,version,thread_id,exit_code,usage,
-                   final_message,check_attempt,reviewed_by,review_basis
+            SELECT id,executor,finished,status,reason,exe AS log,thread_id,usage,final_message
             FROM runs WHERE task=? ORDER BY id""", (task_id,))]
         for run in runs:
             run["usage"] = json.loads(run["usage"]) if run["usage"] else None
-        worktree = self.db.execute("SELECT * FROM worktrees WHERE task=?", (task_id,)).fetchone()
         return {"task": dict(task), "fingerprint": current, "check": check,
                 "attempts": attempts, "criteria": criteria, "decisions": decisions, "closed": closed,
                 "files": files, "tree_blocker": blocker, "tree_reviews": tree_reviews,
-                "runs": runs, "worktree": dict(worktree) if worktree else None, "cleanup": None,
+                "runs": runs,
                 "usage": agent_usage.card_usage(self.db, dict(task))}
 
     def attempt_outcome(self, attempt):
@@ -746,7 +667,7 @@ class Acceptance:
         require_text(basis, "basis")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            report = self.snapshot(task_id)
+            report = self.snapshot(task_id, fresh=True)
             if report["tree_blocker"]:
                 raise ValueError("Close rejected. A check is still running or a stop is not confirmed")
             if expected is not None and expected != report["fingerprint"]:
@@ -758,8 +679,6 @@ class Acceptance:
                        and not (row["id"] in pending and row["id"] in manual)]
             if reasons:
                 raise ValueError("Close rejected. " + "; ".join(reasons))
-            if report["cleanup"] and report["closed"]:
-                return report["decisions"][-1]["id"]
             task = report["task"]
             if fingerprint(Path(task["repo"]), read_check(task)) != report["fingerprint"]:
                 raise ValueError("Close rejected. Files changed while closing")
@@ -803,9 +722,6 @@ class Acceptance:
                     for channel in ("stdout", "stderr"):
                         uri = Path(attempt[channel]).as_uri()
                         lines.append(f"  - [{channel}]({uri})")
-            if report["cleanup"]:
-                cleanup = report["cleanup"]
-                lines.append(f"- Accepted commit: {cleanup['head']} ({cleanup['archive_ref']})")
             lines.extend(["", "## Changed files", ""])
             lines.extend(f"- {name}" for name in sorted(changed))
             if not changed:
@@ -821,7 +737,7 @@ class Acceptance:
                 step = "Go through the reasons in the criteria and run the check command again."
             lines.extend(["", "## Next step", "", step, ""])
             body = "\n".join(lines) if body_override is None else require_text(body_override, "summary")
-            if not report["cleanup"] and fingerprint(repo, read_check(task)) != report["fingerprint"]:
+            if fingerprint(repo, read_check(task)) != report["fingerprint"]:
                 raise ValueError("Files changed while building the summary. Build it again")
             if save:
                 self.db.execute("INSERT INTO summaries(task,at,fingerprint,body) VALUES (?,?,?,?)",
@@ -838,7 +754,12 @@ def main(argv=None, prog=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("create").add_argument("brief", type=Path)
     commands.add_parser("stats")
-    for name in ("check", "status", "close", "summary", "cleanup"):
+    attach = commands.add_parser("attach-log", help="attach a finished Codex or Claude Code log to a card")
+    attach.add_argument("task")
+    attach.add_argument("log", type=Path)
+    attach.add_argument("--protocol", choices=("codex", "claude"), required=True)
+    attach.add_argument("--executor", help="name used for prices in the config (default: the protocol)")
+    for name in ("check", "status", "close", "summary"):
         command = commands.add_parser(name)
         command.add_argument("task")
         if name == "close":
@@ -875,8 +796,11 @@ def main(argv=None, prog=None):
             print(app.close(args.task, args.who, args.basis, args.manual))
         elif args.command == "stats":
             print(json.dumps(app.stats(), ensure_ascii=False, indent=2))
-        elif args.command == "cleanup":
-            print(f"Worktree removed at {app.cleanup(args.task)}")
+        elif args.command == "attach-log":
+            import agent_log
+            run = agent_log.attach(app, args.task, args.log, args.protocol, args.executor)
+            row = app.db.execute("SELECT id,executor,status,reason,usage FROM runs WHERE id=?", (run,)).fetchone()
+            print(json.dumps(dict(row), ensure_ascii=False, indent=2))
         elif args.command == "resolve-stop":
             app.resolve_stop(args.attempt, args.who, args.basis)
         else:

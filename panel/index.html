@@ -23,13 +23,11 @@
           <h2 id="goal"></h2>
           <p id="status"></p>
           <div class="actions">
-            <button class="primary" id="run">Run executor</button>
-            <button id="check">Check</button>
+            <button class="primary" id="check">Check</button>
+            <button id="attach">Attach agent log</button>
             <button id="close">Accept and close</button>
-            <button id="cleanup" hidden>Clean up worktree</button>
             <button id="handoff">Hand off</button>
             <button id="latest" hidden>Check window</button>
-            <button id="latest-run" hidden>Executor window</button>
           </div>
         </div>
         <div class="tabs" role="tablist" aria-label="Card sections">
@@ -50,17 +48,6 @@
       <div class="actions"><button class="primary">Create</button><button type="button" data-dismiss>Cancel</button></div>
     </form>
   </dialog>
-  <dialog id="cleanup-dialog" aria-labelledby="cleanup-title">
-    <form id="cleanup-form">
-      <h2 id="cleanup-title">Clean up worktree?</h2>
-      <p>This removes the worktree and its branch. The accepted commit and card history stay available.</p>
-      <p class="dialog-error" role="alert" hidden></p>
-      <div class="actions">
-        <button type="button" data-dismiss autofocus>Cancel</button>
-        <button class="primary">Clean up worktree</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="decision-dialog">
     <form id="decision-form">
       <h2 id="decision-title">Accept and close</h2>
@@ -79,24 +66,23 @@
       <div class="actions"><button class="primary">Save summary</button><button type="button" data-dismiss>Cancel</button></div>
     </form>
   </dialog>
-  <dialog id="start-dialog">
-    <form id="start-form">
-      <h2>Run executor</h2>
-      <p>The executor works in this card's own Git worktree and uses the selected CLI's quota. When it finishes, the panel runs the check.</p>
-      <label>Executor<select id="executor" required></select></label>
-      <label>Note to the brief (optional)<textarea id="note" rows="4" maxlength="4000"></textarea></label>
+  <dialog id="attach-dialog">
+    <form id="attach-form">
+      <h2>Attach agent log</h2>
+      <p>Run the agent yourself (Codex CLI with <code>--json</code>, Claude Code with <code>--output-format stream-json --verbose</code>) and save its output to a file. The panel reads the events and token usage. It does not run the agent and does not trust its final message: run Check after the agent's changes.</p>
+      <label>Log file path<input id="log-path" required spellcheck="false"></label>
+      <label>Log format<select id="log-protocol"><option value="codex">Codex CLI (JSONL)</option><option value="claude">Claude Code (stream-json)</option></select></label>
+      <label>Name for prices in the config (optional)<input id="log-executor" spellcheck="false"></label>
       <p class="dialog-error" role="alert" hidden></p>
-      <div class="actions"><button class="primary">Run</button><button type="button" data-dismiss>Cancel</button></div>
+      <div class="actions"><button class="primary">Attach</button><button type="button" data-dismiss>Cancel</button></div>
     </form>
   </dialog>
-  <dialog id="exec-dialog">
-    <h2 id="exec-title">Executor</h2>
-    <p id="exec-meta"></p>
-    <p id="exec-result" role="status"></p>
+  <dialog id="log-dialog">
+    <h2 id="log-title">Agent log</h2>
+    <p id="log-meta"></p>
+    <p id="log-result" role="status"></p>
     <p class="dialog-error" role="alert" hidden></p>
-    <div class="actions"><button type="button" id="exec-stop">Stop</button><button type="button" id="exec-check" hidden>Open check</button></div>
-    <ol id="exec-events" class="events" aria-live="polite"></ol>
-    <details><summary>Executor stderr</summary><pre id="exec-stderr"></pre></details>
+    <ol id="log-events" class="events"></ol>
     <button type="button" data-dismiss>Close</button>
   </dialog>
   <dialog id="run-dialog">

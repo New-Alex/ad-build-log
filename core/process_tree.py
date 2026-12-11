@@ -158,50 +158,11 @@ def run_command(check, stdout, stderr):
         job.close()
 
 
-def spawn_in_job(argv, cwd, stdout, stderr, stdin_path=None, env=None):
-    """Start argv inside a fresh Job Object; return (process, job).
-
-    The wrapper process is assigned to the job before it starts argv, so every
-    descendant belongs to the job. With stdin_path, argv receives that file as stdin.
-    """
-    if os.name != "nt":
-        raise OSError("Process tree control is supported on Windows only")
-    job = WindowsJob()
-    prefix = ["--stdin-file", str(stdin_path)] if stdin_path else []
-    try:
-        process = subprocess.Popen(
-            [sys.executable, "-I", "-B", os.path.abspath(__file__), *prefix, *argv],
-            cwd=cwd, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, shell=False,
-            env=env or {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
-        )
-    except OSError:
-        job.close()
-        raise
-    try:
-        job.assign(process.pid)
-    except OSError:
-        process.kill()
-        process.wait()
-        job.close()
-        raise
-    process.stdin.write(b"1")
-    process.stdin.close()
-    return process, job
-
-
 if __name__ == "__main__":
     if sys.stdin.buffer.read(1) != b"1":
         raise SystemExit(2)
-    arguments = sys.argv[1:]
-    source = None
-    if arguments[:1] == ["--stdin-file"]:
-        source = open(arguments[1], "rb")
-        arguments = arguments[2:]
     try:
-        raise SystemExit(subprocess.call(arguments, stdin=source or subprocess.DEVNULL, shell=False))
+        raise SystemExit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, shell=False))
     except OSError as error:
         print(error, file=sys.stderr)
         raise SystemExit(125)
-    finally:
-        if source:
-            source.close()

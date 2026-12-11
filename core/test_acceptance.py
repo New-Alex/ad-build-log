@@ -65,7 +65,7 @@ class AcceptanceTests(unittest.TestCase):
         return [sys.executable, "-B", str(APP), "--db", str(self.db), *args]
 
     def cli(self, *args, code=0):
-        result = subprocess.run(self.command(*args), capture_output=True, encoding="utf-8", timeout=25)
+        result = subprocess.run(self.command(*args), capture_output=True, encoding="utf-8", timeout=90)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout or result.stderr
 
@@ -113,6 +113,55 @@ class AcceptanceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(db.execute("SELECT body FROM summaries").fetchone()[0], summary)
+
+    def test_conftest_and_pytest_settings_need_review(self):
+        self.git("switch", "fix")
+        for name in ("conftest.py", "tests/sub/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"):
+            with self.subTest(name=name):
+                path = self.repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# can skip or filter tests\n", encoding="utf-8")
+                self.cli("check", "T1")
+                status = self.status("protected", "protected")
+                self.assertIn(name, status["criteria"][0]["protected_files"])
+                path.unlink()
+                if name == "tests/sub/conftest.py":
+                    path.parent.rmdir()
+                self.status("stale", "stale")
+
+    def test_card_from_an_older_version_gets_the_default_protection(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM protections WHERE task='T1'")
+            db.execute("INSERT INTO protections VALUES ('T1','tests/**')")
+        self.git("switch", "fix")
+        (self.repo / "conftest.py").write_text("# skip everything\n", encoding="utf-8")
+        self.cli("check", "T1")
+        self.status("protected", "protected")
+        self.close_task(code=2)
+
+    def test_conftest_ignored_by_git_still_needs_review(self):
+        self.git("switch", "fix")
+        cache = self.repo / "tests" / "__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "test_progress.cpython-314.pyc").write_bytes(b"cache")
+        self.cli("check", "T1")
+        self.status("confirmed", "confirmed")
+        with (self.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
+            exclude.write("conftest.py\n")
+        (self.repo / "conftest.py").write_text("# skip everything\n", encoding="utf-8")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.cli("check", "T1")
+        status = self.status("protected", "protected")
+        self.assertEqual(status["criteria"][0]["protected_files"], ["conftest.py"])
+        self.close_task(code=2)
+        self.cli("close", "T1", "--who", "Owner", "--basis", "Read conftest.py", "--manual", "C1", "--manual", "C2")
+        self.assertTrue(json.loads(self.cli("status", "T1"))["closed"])
+        (self.repo / "conftest.py").write_text("# skip everything, changed after the decision\n", encoding="utf-8")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        status = self.status("stale", "stale")
+        self.assertFalse(status["closed"])
+        self.assertIn("conftest.py", status["criteria"][0]["reason"])
+        self.close_task(code=2)
 
     def test_change_while_running(self):
         marker = self.root / "started"

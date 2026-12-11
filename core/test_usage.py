@@ -104,6 +104,30 @@ class UsageTests(unittest.TestCase):
         self.assertIsNone(total["cost"])
         self.assertTrue(total["notes"][0].startswith("codex: config not readable"))
 
+    def test_infinite_price_is_rejected(self):
+        path = Path(self.folder.name) / "huge.json"
+        path.write_text('{"checks": {}, "executors": {"codex": {"prices": {"input": 1e400, "output": 1}}}}',
+                        encoding="utf-8")
+        task = self.card("T-1", str(path), [("codex", "completed", CODEX)])
+        total = usage.card_usage(self.db, task)["total"]
+        self.assertIsNone(total["cost"])
+        self.assertIn("codex: invalid prices", total["notes"])
+        self.assertIsNone(usage.stats(self.db, {"T-1"})["usage"]["cost"])
+
+    def test_run_without_usage_from_unpriced_executor_hides_money(self):
+        config = self.config({"codex": {"prices": {"input": 1, "output": 1}}, "claude": {}})
+        task = self.card("T-1", config, [("codex", "completed", CODEX), ("claude", "failed", None)])
+        total = usage.card_usage(self.db, task)["total"]
+        self.assertEqual((total["cost"], total["runs_without_usage"]), (None, 1))
+        self.assertIn("claude: no prices", total["notes"])
+
+    def test_stats_sum_before_rounding(self):
+        one = {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 0}
+        config = self.config({"codex": {"prices": {"input": 0.4, "output": 0.4}}})
+        self.card("T-1", config, [("codex", "completed", one)])
+        self.card("T-2", config, [("codex", "completed", one)])
+        self.assertAlmostEqual(usage.stats(self.db, {"T-1", "T-2"})["usage"]["cost"], 0.000001, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()

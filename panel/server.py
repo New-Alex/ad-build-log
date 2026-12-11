@@ -15,8 +15,8 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "core"))
-from acceptance import Acceptance, baseline_bytes, diff_for_path, git, git_paths, now, path_in_repo, read_json
-import executor
+from acceptance import Acceptance, diff_for_path, git, git_paths, now, path_in_repo
+import agent_log
 
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -45,22 +45,6 @@ class Panel(ThreadingHTTPServer):
             self.fail_attempt(prepared[0], error)
             raise
         return prepared[0]
-
-    def start_run(self, app, task, name, note):
-        prepared = executor.start_run(app, task, name, note)
-        worker = threading.Thread(target=self.execute_run, args=(prepared,), daemon=False)
-        worker.start()
-        return prepared[0]
-
-    def execute_run(self, prepared):
-        try:
-            app = Acceptance(self.database, initialize=False)
-            with closing(app.db):
-                executor.execute_run(app, prepared)
-        except Exception as error:
-            with closing(Acceptance(self.database, initialize=False).db) as db, db:
-                db.execute("UPDATE runs SET status='internal_error', finished=?, reason=? "
-                           "WHERE id=? AND status='running'", (now(), str(error), prepared[0]))
 
     def fail_attempt(self, attempt, error):
         with closing(Acceptance(self.database, initialize=False).db) as db, db:
@@ -157,7 +141,6 @@ class Request(BaseHTTPRequestHandler):
             report["summaries"] = [dict(row) for row in app.db.execute(
                 "SELECT id,at,body FROM summaries WHERE task=? ORDER BY id DESC", (query["task"],)
             )]
-            report["executors"] = sorted(read_json(self.server.config).get("executors", {}))
             report["proposals"] = [dict(row) for row in app.db.execute(
                 "SELECT number,title,source FROM proposals WHERE task=? ORDER BY number", (query["task"],))]
             return report
@@ -168,9 +151,7 @@ class Request(BaseHTTPRequestHandler):
                 raise ValueError("Run not found")
             run = dict(row)
             run["usage"] = json.loads(run["usage"]) if run["usage"] else None
-            run["events"] = executor.events(app, run["id"], int(query.get("after", "0")))
-            run["stderr_tail"] = read_tail(run.pop("stderr"))[-4000:]
-            run.pop("stdout")
+            run["events"] = agent_log.events(app, run["id"], int(query.get("after", "0")))
             return run
         if path == "/api/summary":
             return app.summary(query["task"], save=False)
@@ -186,17 +167,6 @@ class Request(BaseHTTPRequestHandler):
             repo = Path(task["repo"])
             filename = query["file"]
             status = app.status(task["id"])
-            if status["cleanup"]:
-                archive = status["cleanup"]
-                origin = Path(status["worktree"]["origin"])
-                path_in_repo(origin, filename)
-                content = baseline_bytes(origin, archive["head"], filename)
-                if content is None and filename not in status["files"]:
-                    raise ValueError("The file is not part of the card")
-                patch = git(origin, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                            task["base"], archive["head"], "--", filename)
-                return {"diff": patch.decode("utf-8", errors="replace"), "file": filename,
-                        "content": (content or b"")[:MAX_LOG].decode("utf-8", errors="replace")}
             selected = path_in_repo(repo, filename)
             tracked = git_paths(git(repo, "ls-files", "-co", "--exclude-standard", "-z", "--", filename))
             if filename not in tracked and filename not in status["files"]:
@@ -224,8 +194,6 @@ class Request(BaseHTTPRequestHandler):
                 raise ValueError("A JSON brief is required")
             brief = {**brief, "config": str(self.server.config)}
             return {"id": app.create(brief, self.server.config.parent)}
-        if path == "/api/cleanup":
-            return {"finished": app.cleanup(data["task"])}
         if path == "/api/check":
             return {"attempt": self.server.start_check(app, data["task"])}
         if path == "/api/close":
@@ -238,19 +206,13 @@ class Request(BaseHTTPRequestHandler):
             app.summary(data["task"], data["body"], expected=data["fingerprint"])
             return {"saved": True}
         if path == "/api/resolve-stop":
-            kind = data.get("kind", "check")
-            if kind not in ("check", "run"):
-                raise ValueError("kind: check or run")
-            app.resolve_stop(int(data["attempt"]), data["who"], data["basis"], kind)
+            app.resolve_stop(int(data["attempt"]), data["who"], data["basis"])
             return {"saved": True}
-        if path == "/api/run":
-            note = data.get("note", "")
-            if not isinstance(note, str) or len(note) > 4000:
-                raise ValueError("Brief note: a string of up to 4000 characters")
-            return {"run": self.server.start_run(app, data["task"], data["executor"], note)}
-        if path == "/api/run-stop":
-            executor.stop_run(app, int(data["run"]))
-            return {"saved": True}
+        if path == "/api/attach-log":
+            executor = data.get("executor") or None
+            if executor is not None and (not isinstance(executor, str) or len(executor) > 100):
+                raise ValueError("executor: a short name")
+            return {"run": agent_log.attach(app, data["task"], data["path"], data["protocol"], executor)}
         return None
 
 

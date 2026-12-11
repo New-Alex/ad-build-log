@@ -10,14 +10,12 @@ const statuses = {
   interrupted: "Attempt interrupted",
 };
 const runStatuses = {
-  running: "Executor is running", completed: "Executor finished its turn", failed: "Executor error",
-  quota: "Quota or rate limit", auth: "No access to the CLI", incomplete: "No final event; needs a look",
-  timeout: "Time limit exceeded", stopped: "Stopped by the owner", stop_unconfirmed: "Stop not confirmed",
-  launch_error: "Launch error", internal_error: "Could not save the result", interrupted: "Run interrupted",
-  lingering: "The executor left child processes",
+  completed: "Agent finished its turn", failed: "Agent reported an error",
+  quota: "Quota or rate limit", auth: "Agent had no access", incomplete: "No final event; needs a look",
 };
+const runLabel = (status) => runStatuses[status] || status;
 const attemptLabel = (attempt) => attempt.outcome || statuses[attempt.status];
-let token, report, active, decision, summary, file, rendered, execActive;
+let token, report, active, decision, summary, file, rendered;
 let refreshRevision = 0;
 let selected = sessionStorage.getItem("adbl-card");
 let tab = "brief";
@@ -108,12 +106,9 @@ async function refresh() {
   $("status").textContent = (current.closed ? "Accepted" : "Open") +
     (latest ? " · " + attemptLabel(latest) : " · Not checked yet") +
     criteriaSummary(current.criteria, current.closed) +
-    (lastRun ? " · Executor: " + runStatuses[lastRun.status] : "") +
+    (lastRun ? " · Agent log: " + runLabel(lastRun.status) : "") +
     (current.usage?.total.runs ? " · " + usageLine(current.usage.total) : "");
-  $("check").disabled = Boolean(current.tree_blocker || current.cleanup);
-  $("cleanup").hidden = !current.worktree || Boolean(current.cleanup?.finished);
-  $("run").disabled = Boolean(current.tree_blocker) || current.closed || !current.executors.length;
-  $("latest-run").hidden = !lastRun;
+  $("check").disabled = Boolean(current.tree_blocker);
   $("close").disabled = current.closed || Boolean(current.tree_blocker) ||
     current.criteria.some((criterion) => !["confirmed", "protected"].includes(criterion.state));
   $("latest").hidden = !latest;
@@ -148,30 +143,21 @@ function renderContent() {
     const blocker = report.tree_blocker;
     content.append(node("p", blocker.reason || "Check running · attempt " + blocker.id));
     if (["stop_unconfirmed", "interrupted"].includes(blocker.status)) {
-      content.append(button("Record a stop decision", () => openDecision(blocker.id, blocker.kind)));
+      content.append(button("Record a stop decision", () => openDecision(blocker.id)));
     }
   }
   if (tab === "brief") {
     content.append(node("h3", "Repository"), node("p", report.task.repo),
       node("p", "Base revision · " + report.task.base));
-    if (report.worktree) {
-      content.append(node("p", "Executor worktree · branch " + report.worktree.branch +
-        " · original repository " + report.worktree.origin));
-    }
     content.append(
       node("h3", "Check command"), node("pre", JSON.stringify(report.check.argv)),
       node("h3", "Criteria"));
     const list = node("ul");
-    for (const item of report.criteria) list.append(node("li", item.id + " · " + item.label));
+    for (const item of report.criteria) {
+      list.append(node("li", item.id + " · " + item.label + (item.pr ? " · PR " + item.pr : "")));
+    }
     content.append(list);
   } else if (tab === "history") {
-    if (report.cleanup) {
-      const cleanup = report.cleanup;
-      content.append(node("p", cleanup.finished
-        ? "Worktree and branch removed · " + formatTime(cleanup.finished)
-        : "Cleanup pending. Use Clean up worktree to retry."));
-      if (cleanup.finished) content.append(node("p", "Accepted commit · " + cleanup.head));
-    }
     if (report.usage?.total.runs) {
       content.append(node("h3", "Agent usage"));
       content.append(node("p", usageLine(report.usage.total)));
@@ -183,23 +169,20 @@ function renderContent() {
         content.append(node("p", "No cost: " + report.usage.total.notes.join("; ")));
       }
     }
-    content.append(node("h3", "Executor runs"));
-    if (!report.runs.length) content.append(node("p", "No executor runs yet."));
+    content.append(node("h3", "Agent logs"));
+    if (!report.runs.length) content.append(node("p", "No agent logs attached yet."));
     for (const run of [...report.runs].reverse()) {
       const row = node("div", undefined, "entry");
-      row.append(button("Run " + run.id + " · " + run.executor + " · " + runStatuses[run.status],
-        () => showExec(report.task.id, run.id), "link"), node("p", formatTime(run.started) +
-        (run.version ? " · " + run.version : "")));
+      row.append(button("Log " + run.id + " · " + run.executor + " · " + runLabel(run.status),
+        () => showLog(report.task.id, run.id), "link"), node("p", formatTime(run.finished) + " · " + run.log));
       if (run.reason) row.append(node("p", run.reason));
       row.append(node("p", "Usage · " + usageText(run.usage)));
       if (run.final_message) {
         const said = node("details");
-        said.append(node("summary", "Executor's final message (not verified by the panel)"),
+        said.append(node("summary", "Agent's final message (not verified by the panel)"),
           node("pre", run.final_message));
         row.append(said);
       }
-      if (run.check_attempt) row.append(node("p", "Panel check after the run · attempt " + run.check_attempt));
-      if (run.reviewed_by) row.append(node("p", "Stop reviewed · " + run.reviewed_by + " · " + run.review_basis));
       content.append(row);
     }
     if (report.proposals.length) {
@@ -257,6 +240,7 @@ function renderContent() {
         row.append(button("Evidence · attempt " + evidence.attempt,
           () => showRun(report.task.id, evidence.attempt), "link"));
         if (details.test) row.append(node("p", details.test));
+        if (item.pr) row.append(...prEvidence(details));
         if (details.location) {
           const path = details.location.slice(0, details.location.lastIndexOf(":"));
           row.append(openFile(path, details.location));
@@ -270,6 +254,25 @@ function renderContent() {
       content.append(row);
     }
   }
+}
+
+function prEvidence(details) {
+  const parts = [];
+  if (details.error) return [node("p", "Read with · " + details.command.join(" ") + " · " + formatTime(details.at))];
+  const link = node("a", details.pr);
+  if (/^https:\/\/github\.com\//.test(details.pr || "")) {
+    link.href = details.pr;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+  parts.push(link, node("p", "PR state · " + details.state + (details.merged_at ? " · merged " + formatTime(details.merged_at) : "")),
+    node("p", "Head · " + (details.head || "n/a") + (details.merge_commit ? " · merge commit " + details.merge_commit : "")),
+    node("p", "Read with · " + details.command.join(" ") + " · " + formatTime(details.at)));
+  const checks = node("ul");
+  for (const check of details.checks) checks.append(node("li", (check.passed ? "✓ " : "✗ ") + check.name + " · " + check.result));
+  if (!details.checks.length) checks.append(node("li", "No CI checks on this PR"));
+  parts.push(checks);
+  return parts;
 }
 
 async function pollRun() {
@@ -323,54 +326,36 @@ function criteriaSummary(criteria, closed) {
     .map(([state, ids]) => (names[state] || state) + " (" + ids.join(", ") + ")").join("; ");
 }
 
-async function pollExec() {
-  const current = execActive;
-  if (!current) return;
-  const run = await api("run", {task: current.task, run: current.run, after: current.seq});
-  if (execActive !== current) return;
-  $("exec-meta").textContent = run.executor + " · " + run.version + " · worktree " + run.cwd +
-    (run.thread_id ? " · session " + run.thread_id : "");
-  $("exec-result").textContent = (run.reason && run.reason.startsWith(runStatuses[run.status]) ? run.reason
-    : runStatuses[run.status] + (run.reason ? " · " + run.reason : "")) +
-    (run.status === "running" ? "" : " · usage: " + usageText(run.usage));
-  $("exec-stop").disabled = run.status !== "running" || Boolean(run.stop_requested);
-  $("exec-check").hidden = !run.check_attempt;
-  current.checkAttempt = run.check_attempt;
-  if ($("exec-stderr").textContent !== run.stderr_tail) $("exec-stderr").textContent = run.stderr_tail;
-  for (const event of run.events) {
-    if (event.seq <= current.seq) continue;
-    const item = node("li");
-    item.dataset.type = event.type;
-    item.dataset.seq = event.seq;
-    const time = node("time", new Date(event.at).toLocaleTimeString("en-GB"));
-    const text = event.type === "agent_message" ? "Executor message (not verified by the panel): " + event.text
-      : event.text;
-    item.append(node("span", "#" + event.seq), time, node("span", text));
-    $("exec-events").append(item);
-    current.seq = event.seq;
-  }
-  if (run.status !== "running" && current.running && !run.events.length) {
-    current.running = false;
-    if (selected === current.task) await refresh();
+async function showLog(task, run) {
+  $("log-title").textContent = "Agent log " + run;
+  $("log-result").textContent = "Loading...";
+  $("log-events").replaceChildren();
+  if (!$("log-dialog").open) $("log-dialog").showModal();
+  let after = 0;
+  for (;;) {
+    const log = await api("run", {task, run, after});
+    $("log-meta").textContent = log.executor + " · " + log.exe + (log.thread_id ? " · session " + log.thread_id : "");
+    $("log-result").textContent = runLabel(log.status) + (log.reason ? " · " + log.reason : "") +
+      " · usage: " + usageText(log.usage);
+    for (const event of log.events) {
+      const item = node("li");
+      item.dataset.type = event.type;
+      const text = event.type === "agent_message" ? "Agent message (not verified by the panel): " + event.text
+        : event.text;
+      item.append(node("span", "#" + event.seq), node("time", new Date(event.at).toLocaleTimeString("en-GB")),
+        node("span", text));
+      $("log-events").append(item);
+      after = event.seq;
+    }
+    if (log.events.length < 500) break;
   }
 }
 
-async function showExec(task, run) {
-  execActive = {task, run, seq: 0, running: true};
-  sessionStorage.setItem("adbl-exec", JSON.stringify({task, run}));
-  $("exec-title").textContent = "Executor · run " + run;
-  $("exec-result").textContent = "Loading...";
-  $("exec-events").replaceChildren();
-  $("exec-stderr").textContent = "";
-  if (!$("exec-dialog").open) $("exec-dialog").showModal();
-  await pollExec();
-}
-
-function openDecision(stopAttempt, kind = "check") {
+function openDecision(stopAttempt) {
   const modal = $("decision-dialog");
   message(null, modal);
   $("who").value = $("basis").value = "";
-  decision = {task: selected, fingerprint: report.fingerprint, stopAttempt, kind};
+  decision = {task: selected, fingerprint: report.fingerprint, stopAttempt};
   $("decision-title").textContent = stopAttempt ? "Stop decision" : "Accept and close";
   $("manual").replaceChildren();
   if (stopAttempt) {
@@ -418,36 +403,11 @@ $("run-dialog").addEventListener("close", () => {
   active = undefined;
   sessionStorage.removeItem("adbl-run");
 });
-$("exec-dialog").addEventListener("close", () => {
-  execActive = undefined;
-  sessionStorage.removeItem("adbl-exec");
-  perform(refresh);
-});
-$("run").onclick = () => {
-  message(null, $("start-dialog"));
-  const select = $("executor");
-  const previous = select.value;
-  const labels = {codex: "Codex CLI", claude: "Claude Code"};
-  select.replaceChildren(...report.executors.map((name) => {
-    const option = node("option", Object.hasOwn(labels, name) ? labels[name] : name);
-    option.value = name;
-    return option;
-  }));
-  if (report.executors.includes(previous)) select.value = previous;
-  $("note").value = "";
-  $("start-dialog").showModal();
+$("attach").onclick = () => {
+  message(null, $("attach-dialog"));
+  $("log-path").value = $("log-executor").value = "";
+  $("attach-dialog").showModal();
 };
-$("exec-stop").onclick = () => perform(async () => {
-  $("exec-stop").disabled = true;
-  await api("run-stop", {}, {run: execActive.run});
-  await pollExec();
-}, $("exec-dialog"));
-$("exec-check").onclick = () => perform(async () => {
-  const {task, checkAttempt} = execActive;
-  $("exec-dialog").close();
-  await showRun(task, checkAttempt);
-});
-$("latest-run").onclick = () => perform(() => showExec(selected, report.runs.at(-1).id));
 $("new").onclick = () => {
   message(null, $("new-dialog"));
   $("new-dialog").showModal();
@@ -466,11 +426,6 @@ $("check").onclick = () => perform(async () => {
   } finally { await refresh(); }
 });
 $("close").onclick = () => openDecision();
-$("cleanup").onclick = () => {
-  const dialog = $("cleanup-dialog");
-  message(null, dialog);
-  dialog.showModal();
-};
 $("latest").onclick = () => perform(() => showRun(selected, report.attempts.at(-1).id));
 $("handoff").onclick = () => perform(async () => {
   const task = selected;
@@ -487,19 +442,14 @@ submit("new-form", async () => {
   await taskList();
   await select(result.id);
 });
-submit("start-form", async () => {
+submit("attach-form", async () => {
   const task = selected;
-  const result = await api("run", {}, {task, executor: $("executor").value, note: $("note").value});
-  $("start-dialog").close();
+  const result = await api("attach-log", {}, {task, path: $("log-path").value,
+    protocol: $("log-protocol").value, executor: $("log-executor").value});
+  $("attach-dialog").close();
+  tab = "history";
   await refresh();
-  await showExec(task, result.run);
-});
-submit("cleanup-form", async () => {
-  await api("cleanup", {}, {task: selected});
-  $("cleanup-dialog").close();
-  $("tab-history").click();
-  $("tab-history").focus();
-  await refresh();
+  await showLog(task, result.run);
 });
 submit("decision-form", async () => {
   const values = {who: $("who").value, basis: $("basis").value};
@@ -509,7 +459,7 @@ submit("decision-form", async () => {
       unchecked.map((item) => item.value).join(", "));
   }
   if (decision.stopAttempt) {
-    await api("resolve-stop", {}, {attempt: decision.stopAttempt, kind: decision.kind, ...values});
+    await api("resolve-stop", {}, {attempt: decision.stopAttempt, ...values});
   } else await api("close", {}, {
     task: decision.task, fingerprint: decision.fingerprint, ...values,
     manual: [...$("manual").querySelectorAll("input:checked")].map((item) => item.value),
@@ -531,13 +481,9 @@ async function initialize() {
   await taskList();
   if (!selected) return;
   await select(selected);
-  const rememberedExec = JSON.parse(sessionStorage.getItem("adbl-exec") || "null");
   const remembered = JSON.parse(sessionStorage.getItem("adbl-run") || "null");
   const latest = report.attempts.at(-1);
-  const lastRun = report.runs.at(-1);
-  if (rememberedExec) await showExec(rememberedExec.task, rememberedExec.run);
-  else if (lastRun?.status === "running") await showExec(selected, lastRun.id);
-  else if (remembered) await showRun(remembered.task, remembered.attempt);
+  if (remembered) await showRun(remembered.task, remembered.attempt);
   else if (latest?.status === "running") await showRun(selected, latest.id);
 }
 
@@ -548,14 +494,9 @@ async function poll() {
       active = undefined;
       sessionStorage.removeItem("adbl-run");
     }
-    if (execActive && !$("exec-dialog").open) {
-      execActive = undefined;
-      sessionStorage.removeItem("adbl-exec");
-    }
-    if (execActive) await pollExec();
-    else if (active) await pollRun();
+    if (active) await pollRun();
     else if (selected && !document.querySelector("dialog[open]")) await refresh();
   } catch (error) { message(error); }
-  finally { setTimeout(poll, active || execActive ? 650 : 3500); }
+  finally { setTimeout(poll, active ? 650 : 3500); }
 }
 perform(initialize).finally(() => setTimeout(poll, 650));
