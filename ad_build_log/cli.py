@@ -2,7 +2,7 @@
 
     ad-build-log panel --db cards.sqlite --config checks.json [--port 8765]
     ad-build-log example C:\\ad-build-log-demo\\repo
-    ad-build-log --db cards.sqlite create|check|status|close|summary|cleanup|stats|resolve-stop ...
+    ad-build-log --db cards.sqlite create|check|status|close|summary|attach-log|stats|resolve-stop ...
 """
 
 from pathlib import Path

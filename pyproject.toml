@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ad-build-log"
 dynamic = ["version"]
-description = "Local task panel for Windows: cards with test-based acceptance criteria and Codex CLI runs in Git worktrees"
+description = "Local acceptance panel for work done by coding agents on Windows: criteria checked by tests, agent logs, history and handoff summaries"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
