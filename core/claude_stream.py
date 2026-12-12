@@ -54,6 +54,13 @@ def translate(event):
         message = event.get("message")
         if not isinstance(message, dict) or not isinstance(message.get("content"), list):
             raise ValueError("assistant.message.content must be an array")
+        if isinstance(message.get("usage"), dict) and not event.get("parent_tool_use_id"):
+            try:
+                usage = usage_from(message)
+            except ValueError:
+                usage = None
+            if usage is not None:
+                yield {"type": "claude.usage", "id": message.get("id"), "usage": usage}
         for block in message["content"]:
             if not isinstance(block, dict):
                 continue

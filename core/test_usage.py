@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usage  # noqa: E402
+from database_schema import initialize
 
 CODEX = {"input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 100}
 CLAUDE = {"input_tokens": 2000, "cached_input_tokens": 0, "output_tokens": 50}
@@ -19,11 +20,7 @@ class UsageTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
-            CREATE TABLE tasks (id TEXT PRIMARY KEY, config TEXT);
-            CREATE TABLE runs (id INTEGER PRIMARY KEY, task TEXT, executor TEXT, status TEXT, usage TEXT);
-            CREATE TABLE decisions (id INTEGER PRIMARY KEY, task TEXT);
-        """)
+        initialize(self.db, "2026-12-01T00:00:00+00:00")
 
     def config(self, executors):
         path = Path(self.folder.name) / f"config-{len(list(Path(self.folder.name).iterdir()))}.json"
@@ -31,9 +28,9 @@ class UsageTests(unittest.TestCase):
         return str(path)
 
     def card(self, task_id, config, runs):
-        self.db.execute("INSERT INTO tasks VALUES (?,?)", (task_id, config))
+        self.db.execute("INSERT INTO tasks VALUES (?,'goal','repo','base',?,'check')", (task_id, config))
         for executor, status, data in runs:
-            self.db.execute("INSERT INTO runs(task,executor,status,usage) VALUES (?,?,?,?)",
+            self.db.execute("INSERT INTO runs(task,executor,status,usage,started,argv,cwd,exe,prompt) VALUES (?,?,?,?,'2026-12-01','[]','','','')",
                             (task_id, executor, status, json.dumps(data) if data else None))
         return {"id": task_id, "config": config}
 

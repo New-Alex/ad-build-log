@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -15,14 +16,20 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "core"))
-from acceptance import Acceptance, diff_for_path, git, git_paths, now, path_in_repo
+from acceptance import Acceptance
+from check_evidence import diff_for_path, git, git_paths, now, path_in_repo
 import agent_log
+import log_follow
+import openrouter_usage
+import budget
+import cost_report
 
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
 INPUT_ERROR = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.CalledProcessError)
 MAX_LOG = 250_000
+MAX_REJECT_BODY = 1_000_000
 
 
 class Panel(ThreadingHTTPServer):
@@ -30,11 +37,35 @@ class Panel(ThreadingHTTPServer):
         self.database = Path(database).resolve()
         self.config = Path(config).resolve(strict=True)
         self.token = secrets.token_urlsafe(32)
+        self.follow_shutdown = threading.Event()
         with closing(Acceptance(self.database).db):
             pass
         super().__init__(("127.0.0.1", port), Request)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+
+    def server_close(self):
+        self.follow_shutdown.set()
+        super().server_close()
+
+    def start_follow(self, app, task, path, protocol, executor):
+        run, owner = log_follow.start(app, task, path, protocol, executor)
+        if owner is not None:
+            worker = threading.Thread(target=self.run_follow, args=(task, run, owner), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                log_follow.stop(app, task, run, log_follow.INTERRUPTED, owner=owner)
+                raise
+        return run
+
+    def run_follow(self, task, run, owner):
+        app = Acceptance(self.database, initialize=False)
+        with closing(app.db):
+            try:
+                log_follow.follow(app, task, run, owner, self.follow_shutdown)
+            except Exception as error:
+                log_follow.stop(app, task, run, str(error), owner=owner)
 
     def start_check(self, app, task):
         prepared = app.prepare(task)
@@ -84,6 +115,8 @@ class Request(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -109,14 +142,35 @@ class Request(BaseHTTPRequestHandler):
     def do_POST(self):
         self.dispatch(True)
 
+    def reject(self, status, message, modifying):
+        if modifying and not self.body_consumed:
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get("Transfer-Encoding") or len(lengths) != 1
+                    or not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 7
+                    or int(lengths[0]) > MAX_REJECT_BODY):
+                self.close_connection = True
+            else:
+                size = int(lengths[0])
+                previous = self.connection.gettimeout()
+                self.connection.settimeout(1)
+                try:
+                    if len(self.rfile.read(size)) != size:
+                        self.close_connection = True
+                except OSError:
+                    self.close_connection = True
+                finally:
+                    self.connection.settimeout(previous)
+        self.send_body(status, {"error": message})
+
     def dispatch(self, modifying):
+        self.body_consumed = False
         if not self.allowed(modifying):
-            self.send_body(403, {"error": "Request rejected by the origin or CSRF check"})
+            self.reject(403, "Request rejected by the origin or CSRF check", modifying)
             return
         try:
             url = urlsplit(self.path)
             if url.scheme or url.netloc:
-                self.send_body(400, {"error": "Bad request address"})
+                self.reject(400, "Bad request address", modifying)
                 return
             if not modifying and url.path in STATIC:
                 name, content_type = STATIC[url.path]
@@ -129,13 +183,28 @@ class Request(BaseHTTPRequestHandler):
             app = Acceptance(self.server.database, initialize=False, readonly=not modifying)
             with closing(app.db):
                 data = self.write_api(app, url.path) if modifying else self.read_api(app, url.path, queries)
-            self.send_body(200 if data is not None else 404, data if data is not None else {"error": "Route not found"})
+            if not modifying and url.path == "/api/cost.csv":
+                self.send_body(200, data.encode("utf-8"), "text/csv")
+            else:
+                self.send_body(200 if data is not None else 404, data if data is not None else {"error": "Route not found"})
         except INPUT_ERROR as error:
-            self.send_body(400, {"error": str(error)})
+            self.reject(400, str(error), modifying)
 
     def read_api(self, app, path, query):
         if path == "/api/tasks":
-            return [dict(row) for row in app.db.execute("SELECT id,goal FROM tasks ORDER BY rowid")]
+            tasks = []
+            for row in app.db.execute("SELECT * FROM tasks ORDER BY rowid"):
+                status = budget.evaluate(app.db, row)
+                tasks.append({"id": row["id"], "goal": row["goal"],
+                              **({"budget_state": status["state"]} if status else {})})
+            return tasks
+        if path in ("/api/cost", "/api/cost.csv"):
+            with app.db:
+                app.db.execute("BEGIN")
+                result = cost_report.report(app.db, query.get("by", "day"), query.get("since"), query.get("until"))
+            return cost_report.as_csv(result) if path.endswith(".csv") else result
+        if path == "/api/review-stats":
+            return app.review_stats(query.get("since"), query.get("until"))
         if path == "/api/task":
             report = app.status(query["task"])
             report["summaries"] = [dict(row) for row in app.db.execute(
@@ -185,9 +254,14 @@ class Request(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", "0"))
         if not 0 < size <= 256_000 or self.headers.get("Transfer-Encoding"):
             raise ValueError("Invalid request size")
-        data = json.loads(self.rfile.read(size))
+        body = self.rfile.read(size)
+        self.body_consumed = True
+        data = json.loads(body, parse_float=Decimal)
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
+        if path == "/api/receipts":
+            app.task(data["task"])
+            return openrouter_usage.attach(app.db, data["task"], data["path"])
         if path == "/api/tasks":
             brief = data["brief"]
             if not isinstance(brief, dict):
@@ -200,19 +274,25 @@ class Request(BaseHTTPRequestHandler):
             manual = data.get("manual", [])
             if not isinstance(manual, list) or any(not isinstance(item, str) for item in manual):
                 raise ValueError("A list of criteria for manual review is required")
-            return {"decision": app.close(data["task"], data["who"], data["basis"],
-                                          manual, data["fingerprint"])}
+            by_policy = data.get("by_policy", False)
+            if type(by_policy) is not bool:
+                raise ValueError("by_policy: expected a boolean")
+            return {"decision": app.close(data["task"], data["who"], data.get("basis"), manual,
+                                          data["fingerprint"], by_policy=by_policy)}
         if path == "/api/summary":
             app.summary(data["task"], data["body"], expected=data["fingerprint"])
             return {"saved": True}
         if path == "/api/resolve-stop":
             app.resolve_stop(int(data["attempt"]), data["who"], data["basis"])
             return {"saved": True}
-        if path == "/api/attach-log":
+        if path == "/api/stop-follow":
+            return {"stopped": log_follow.stop(app, data["task"], int(data["run"]))}
+        if path in ("/api/attach-log", "/api/follow-log"):
             executor = data.get("executor") or None
             if executor is not None and (not isinstance(executor, str) or len(executor) > 100):
                 raise ValueError("executor: a short name")
-            return {"run": agent_log.attach(app, data["task"], data["path"], data["protocol"], executor)}
+            action = self.server.start_follow if path == "/api/follow-log" else agent_log.attach
+            return {"run": action(app, data["task"], data["path"], data["protocol"], executor)}
         return None
 
 

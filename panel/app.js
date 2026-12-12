@@ -10,13 +10,15 @@ const statuses = {
   interrupted: "Attempt interrupted",
 };
 const runStatuses = {
-  completed: "Agent finished its turn", failed: "Agent reported an error",
+  following: "following", completed: "Agent finished its turn", failed: "Agent reported an error",
   quota: "Quota or rate limit", auth: "Agent had no access", incomplete: "No final event; needs a look",
+  duplicate: "Already counted from another log",
 };
 const runLabel = (status) => runStatuses[status] || status;
 const attemptLabel = (attempt) => attempt.outcome || statuses[attempt.status];
 let token, report, active, decision, summary, file, rendered;
 let refreshRevision = 0;
+let pollTimer;
 let selected = sessionStorage.getItem("adbl-card");
 let tab = "brief";
 
@@ -70,6 +72,7 @@ async function taskList() {
   $("tasks").replaceChildren(...tasks.map((task) => {
     const item = button(task.id + " · " + task.goal, () => select(task.id));
     item.dataset.task = task.id;
+    if (task.budget_state && task.budget_state !== "ok") markBudget(item, task.budget_state);
     item.setAttribute("aria-current", String(task.id === selected));
     return item;
   }));
@@ -102,15 +105,41 @@ async function refresh() {
   const latest = current.attempts.at(-1);
   $("identity").textContent = current.task.id;
   $("goal").textContent = current.task.goal;
-  const lastRun = current.runs.at(-1);
+  const follows = current.runs.filter(run => run.status === "following");
+  const followed = follows.at(-1);
+  const lastRun = followed || current.runs.at(-1);
+  $("stop-follow").hidden = follows.length !== 1;
+  const list = $("parallel-follows");
+  list.hidden = follows.length < 2;
+  list.replaceChildren(...(list.hidden ? [] : follows.map(run => {
+    const row = node("li", runIdentity(run) + " · " + followStatus(run));
+    row.append(" ", button("Stop following " + run.executor + " #" + run.id, () => stopFollow(id, run.id)));
+    return row;
+  })));
   $("status").textContent = (current.closed ? "Accepted" : "Open") +
     (latest ? " · " + attemptLabel(latest) : " · Not checked yet") +
     criteriaSummary(current.criteria, current.closed) +
-    (lastRun ? " · Agent log: " + runLabel(lastRun.status) : "") +
-    (current.usage?.total.runs ? " · " + usageLine(current.usage.total) : "");
+    (follows.length > 1 ? " · Agent logs: " + follows.length + " following" :
+      lastRun ? " · Agent log: " + (followed ? followStatus(followed) : runLabel(lastRun.status)) : "") +
+    (!followed && current.usage?.total.runs ? " · " + usageLine(current.usage.total) : "");
+  const charge = current.reported_charge;
+  const chargeLine = $("reported-charge");
+  chargeLine.hidden = !current.runs.length || !charge;
+  const charges = charge?.currencies ? formatCharges(charge.currencies) : charge?.usd != null ? "$" + charge.usd + " USD" : "";
+  chargeLine.textContent = !charge ? "" :
+    (charges ? "Reported charges · " + charges + (charge.following_runs ? " so far" : "") : "Reported charges unavailable") +
+    (charge.runs_without_full_charge === 0 ? "" : " · " + charge.runs_without_full_charge + (charge.runs_without_full_charge === 1 ? " run" : " runs") + " with incomplete charges");
   $("check").disabled = Boolean(current.tree_blocker);
   $("close").disabled = current.closed || Boolean(current.tree_blocker) ||
     current.criteria.some((criterion) => !["confirmed", "protected"].includes(criterion.state));
+  const policy = current.risk;
+  const riskText = policy?.high_files.length ? "High-risk files changed: " + policy.high_files.join(", ")
+    : policy?.ready && !current.closed ? "Ready to accept by policy (low risk)" : "";
+  $("risk-status").hidden = !riskText;
+  $("risk-status").textContent = riskText;
+  $("close-policy").hidden = !policy?.ready || current.closed;
+  $("close-policy").disabled = Boolean(current.tree_blocker);
+  showBudget(current.budget);
   $("latest").hidden = !latest;
   const next = JSON.stringify([tab, current]);
   if (rendered !== next) {
@@ -129,6 +158,98 @@ function openFile(path, label = path) {
     $("shown-file").focus();
   }, "link");
 }
+
+function budgetText(budget) {
+  const parts = [];
+  if (budget.limit.usd != null) {
+    const usd = budget.amounts.USD;
+    parts.push(usd == null ? "USD spend not reported against $" + budget.limit.usd
+      : "$" + usd + " of $" + budget.limit.usd + " (" + budget.percent.usd + "%)");
+  }
+  if (budget.limit.tokens != null) {
+    parts.push(budget.tokens.toLocaleString("en-US") + " of " +
+      budget.limit.tokens.toLocaleString("en-US") + " tokens (" + budget.percent.tokens + "%)");
+  }
+  const foreign = Object.entries(budget.amounts).filter(([currency]) => currency !== "USD")
+    .map(([currency, value]) => currency + " " + value);
+  if (budget.limit.usd != null && budget.without_usd_price) {
+    foreign.push(budget.without_usd_price.toLocaleString("en-US") + " tokens without a USD price");
+  }
+  if (foreign.length) parts.push(foreign.join(" and ") + " not compared with the USD budget");
+  return "Budget: " + parts.join(" · ") + " · " + budget.state;
+}
+
+function showBudget(budget) {
+  const line = $("budget-status");
+  line.hidden = !budget;
+  line.textContent = budget ? budgetText(budget) : "";
+  line.dataset.state = budget?.state || "";
+  const item = [...$("tasks").children].find(entry => entry.dataset.task === selected);
+  if (item) markBudget(item, budget?.state);
+}
+
+function markBudget(item, state) {
+  item.querySelector(".budget-badge")?.remove();
+  if (state === "warning" || state === "exceeded") {
+    const badge = node("span", " · Budget " + state, "budget-badge");
+    badge.dataset.state = state;
+    item.append(badge);
+  }
+}
+
+function costCell(total) {
+  if (!total) return "—";
+  const format = value => Number(value).toLocaleString("en-US", {maximumFractionDigits: 0});
+  const tokens = total.tokens;
+  const tokenLine = format(tokens.input_tokens) + " in · " + format(tokens.cached_input_tokens) +
+    " cached · " + format(tokens.output_tokens) + " out" +
+    (Number(tokens.reasoning_output_tokens) ? " · " + format(tokens.reasoning_output_tokens) + " reasoning" : "");
+  const charges = formatCharges(total.amounts);
+  const line = node("span", charges ? charges + " · " + tokenLine : tokenLine);
+  line.title = total.not_reported + " requests without complete usage or price";
+  return line;
+}
+
+async function loadCost() {
+  const query = {by: $("cost-group").value};
+  if ($("cost-since").value) query.since = $("cost-since").value;
+  if ($("cost-until").value) query.until = $("cost-until").value;
+  const result = await api("cost", query);
+  $("cost-period-note").textContent =
+    "Accepted by decision date. Observed spend by request date. Inclusive UTC dates. " +
+    "Cards over budget in this period: " + result.cards_over_budget + ".";
+  const download = $("cost-csv");
+  download.href = "/api/cost.csv?" + new URLSearchParams(query);
+  download.hidden = false;
+  const table = node("table");
+  table.setAttribute("aria-label", "Cost of verified results");
+  const head = table.createTHead().insertRow();
+  for (const label of ["Group", "Accepted", "Accepted spend", "Avg per accepted card", "Observed spend",
+    "Without decision", "Not reported"]) {
+    const col = node("th", label);
+    col.scope = "col";
+    head.append(col);
+  }
+  const body = table.createTBody();
+  for (const group of result.rows) {
+    const row = body.insertRow();
+    const name = node("th", group.group);
+    name.scope = "row";
+    row.append(name, node("td", group.accepted_cards));
+    for (const total of [group.accepted_usage, group.per_accepted_card, group.observed_usage, group.unresolved_usage]) {
+      const cell = row.insertCell();
+      cell.append(costCell(total));
+    }
+    row.append(node("td", group.observed_usage.not_reported));
+  }
+  $("cost-results").replaceChildren(result.rows.length ? table : node("p", "No results in this period."));
+}
+
+$("cost-stats").onclick = () => {
+  $("cost-dialog").showModal();
+  $("cost-period").requestSubmit();
+};
+submit("cost-period", loadCost);
 
 function renderContent() {
   if (!report) return;
@@ -152,9 +273,18 @@ function renderContent() {
     content.append(
       node("h3", "Check command"), node("pre", JSON.stringify(report.check.argv)),
       node("h3", "Criteria"));
+    if (report.risk) {
+      const policy = report.risk;
+      content.append(node("p", [
+        "Default risk " + policy.default + " (" + policy.sources.default + ")",
+        "High paths " + (policy.high_paths.join(", ") || "none") + " (" + policy.sources.high_paths + ")",
+        "Low paths " + (policy.low_paths.join(", ") || "none") + " (" + policy.sources.low_paths + ")",
+      ].join(" · ")));
+    }
     const list = node("ul");
     for (const item of report.criteria) {
-      list.append(node("li", item.id + " · " + item.label + (item.pr ? " · PR " + item.pr : "")));
+      list.append(node("li", item.id + " · " + item.label + (item.pr ? " · PR " + item.pr : "") +
+        (item.risk ? " · " + item.risk.level + " (" + item.risk.source + ")" : "")));
     }
     content.append(list);
   } else if (tab === "history") {
@@ -169,14 +299,50 @@ function renderContent() {
         content.append(node("p", "No cost: " + report.usage.total.notes.join("; ")));
       }
     }
-    content.append(node("h3", "Agent logs"));
+    if (report.budget_events?.length) {
+      content.append(node("h3", "Budget history"));
+      for (const entry of report.budget_events) {
+        content.append(node("p", formatTime(entry.at) + " · log " + entry.run + " · " + budgetText(entry.data)));
+      }
+    }
+    content.append(node("h3", "Agent logs"), button("Attach OpenRouter receipts", openReceipts));
     if (!report.runs.length) content.append(node("p", "No agent logs attached yet."));
     for (const run of [...report.runs].reverse()) {
       const row = node("div", undefined, "entry");
       row.append(button("Log " + run.id + " · " + run.executor + " · " + runLabel(run.status),
-        () => showLog(report.task.id, run.id), "link"), node("p", formatTime(run.finished) + " · " + run.log));
+        () => showLog(report.task.id, run.id), "link"),
+        node("p", (run.finished ? formatTime(run.finished) + " · " : "") + run.log));
       if (run.reason) row.append(node("p", run.reason));
-      row.append(node("p", "Usage · " + usageText(run.usage)));
+      row.append(node("p", "Usage · " + usageText(run.status === "following" ? activeUsage(run) : run.usage)));
+      if (run.live?.model || run.live?.provider) row.append(node("p", runIdentity(run)));
+      const charge = run.reported_charge;
+      if (charge) {
+        row.append(node("p", "OpenRouter receipts · " + charge.receipts + " of " + charge.requests + " requests" +
+          (charge.usd === null ? "" : " · $" + charge.usd + " USD")));
+        if (charge.discrepancy && Object.keys(charge.discrepancy).length) {
+          row.append(node("p", "Provider receipts and agent log report different usage."));
+        }
+        for (const model of charge.models) {
+          row.append(node("p", [run.executor, model.model, model.provider].join(" → ") +
+            " · $" + model.usd + " USD · " + usageText(model.usage)));
+        }
+      }
+      if (run.live?.problem) row.append(node("p", run.live.problem));
+      if (run.live?.partial_usage) row.append(node("p", "The source omitted some token counts."));
+      if (run.live?.excluded_usage) row.append(node("p", "Original log total · " + usageText(run.live.excluded_usage)));
+      if (run.live?.differences && Object.keys(run.live.differences).length) {
+        const details = Object.entries(run.live.differences).map(([key, value]) =>
+          key.replaceAll("_", " ") + " " + value.session + " / " + value.final);
+        row.append(node("p", "Session / main log mismatch · " + details.join(", ")));
+      }
+      for (const model of run.live?.by_model || []) {
+        if (model.provider || (run.live.by_model?.length || 0) > 1) {
+          const funds = formatCharges(model.amounts) || (model.included ? "included in plan" : "charge not reported");
+          const source = [run.executor, model.model || "Unknown model", model.provider].filter(Boolean).join(" → ");
+          row.append(node("p", source + " · " + usageText(model.usage) + " · " + funds));
+        }
+      }
+      if (run.turns.length) row.append(turnTable(run.turns, run.live?.unreported_turns));
       if (run.final_message) {
         const said = node("details");
         said.append(node("summary", "Agent's final message (not verified by the panel)"),
@@ -229,17 +395,39 @@ function renderContent() {
     }
   } else {
     content.append(node("p", "Current fingerprint · " + report.fingerprint.slice(0, 12)));
+    if (report.test_comparison) content.append(comparisonEvidence(report.test_comparison));
     for (const item of report.criteria) {
       const row = node("section", undefined, "entry");
       row.append(node("h3", item.id + " · " + item.label),
         node("p", item.label_state, item.state));
       if (item.reason) row.append(node("p", item.reason));
+      if (item.risk_reasons?.high_risk_criterion) row.append(node("p", "High risk: owner review required"));
+      if (item.risk_reasons?.high_risk_path) row.append(node("p", "High-risk files changed: " + item.risk_reasons.high_risk_path));
       if (item.evidence) {
         const evidence = item.evidence;
         const details = evidence.details;
         row.append(button("Evidence · attempt " + evidence.attempt,
           () => showRun(report.task.id, evidence.attempt), "link"));
-        if (details.test) row.append(node("p", details.test));
+        if (details.test) row.append(node("p", details.test),
+          node("p", "Current run · " + details.status));
+        if (details.base) {
+          const base = details.base;
+          const attempt = base.attempt ? " · attempt " + base.attempt : "";
+          row.append(node("p", "Base run · " + base.status + attempt));
+          if (base.reason) row.append(node("p", base.reason));
+          if (base.message) row.append(node("p", base.message));
+          if (base.location) row.append(node("p", base.location));
+          if (base.failed_parameters?.length) {
+            row.append(node("p", "Base parameters failed · " + base.failed_parameters.join(", ")));
+          }
+          if (base.hint) row.append(node("p", base.hint));
+        }
+        if (details.message) row.append(node("p", details.message));
+        if (details.parameters !== undefined) {
+          const failures = details.failed_parameters;
+          row.append(node("p", "Parameters · " + details.parameters +
+            (failures.length ? " · Failed · " + failures.join(", ") : "")));
+        }
         if (item.pr) row.append(...prEvidence(details));
         if (details.location) {
           const path = details.location.slice(0, details.location.lastIndexOf(":"));
@@ -254,6 +442,25 @@ function renderContent() {
       content.append(row);
     }
   }
+}
+
+function comparisonEvidence(comparison) {
+  const row = node("section", undefined, "entry");
+  row.append(node("h3", "Tests compared with the base"),
+    node("p", "Base · " + (comparison.base_count ?? "unavailable") +
+      " · Current · " + (comparison.current_count ?? "unavailable")));
+  for (const [label, tests] of [["Missing tests", comparison.missing], ["Newly skipped tests", comparison.newly_skipped]]) {
+    if (!tests.length) continue;
+    const list = node("ul");
+    for (const test of tests) list.append(node("li", test));
+    row.append(node("p", label), list);
+  }
+  if (comparison.base_count === null || comparison.current_count === null) {
+    row.append(node("p", comparison.reason));
+  } else if (!comparison.reason) {
+    row.append(node("p", "No missing or newly skipped tests."));
+  }
+  return row;
 }
 
 function prEvidence(details) {
@@ -302,9 +509,66 @@ async function showRun(task, attempt) {
 
 function usageText(usage) {
   if (!usage) return "n/a";
-  const value = (key) => usage[key] === undefined ? "n/a" : usage[key];
+  const value = (key) => usage[key] == null ? "n/a" : usage[key];
   return "input " + value("input_tokens") + " (cached " + value("cached_input_tokens") + "), output " +
     value("output_tokens") + " tokens";
+}
+
+function formatCharges(amounts = {}) {
+  return Object.entries(amounts).map(([currency, amount]) =>
+    (currency === "USD" ? "$" : "") + amount + " " + currency).join(" · ");
+}
+
+function runIdentity(run) {
+  return [run.executor, run.live?.model, run.live?.provider].filter(Boolean).join(" → ");
+}
+
+function activeUsage(run) {
+  if (run.live?.usage) return run.live.usage;
+  return run.live?.not_reported ? null : run.usage;
+}
+
+function limitWindow(minutes) {
+  if (minutes === 10080) return "week";
+  if (minutes % 1440 === 0) return (minutes / 1440) + " d";
+  return minutes % 60 === 0 ? (minutes / 60) + " h" : minutes + " min";
+}
+
+function followStatus(run) {
+  const age = run.last_event ? Math.max(0, Math.floor((Date.now() - Date.parse(run.last_event)) / 1000)) : null;
+  const used = activeUsage(run);
+  const usage = used ? usageText(used) + (run.live?.usage ? " · live" : "")
+    : run.live?.not_reported ? "live usage not reported by the provider" : "n/a";
+  const limits = run.live?.limits?.map(slot => limitWindow(slot.window_minutes) + " " + slot.used_percent + " %");
+  const finished = run.live?.open === false && run.live?.turn > 0 && run.turns.length > 0;
+  const phase = finished ? "turn finished, waiting for more turns" : "following";
+  return phase + " · turn " + (run.live?.turn ?? run.turns.length) + " · " + usage +
+    (run.cost == null ? "" : " · est. $" + run.cost.toFixed(4)) +
+    (limits?.length ? " · Codex limit: " + limits.join(" · ") : "") +
+    (run.live?.problem ? " · " + run.live.problem : "") +
+    (age === null ? " · awaiting events" : " · last event " + age + " s ago");
+}
+
+function turnTable(turns, unreported) {
+  const show = usage => unreported && usage && !Object.values(usage).some(value => value > 0)
+    ? "not reported" : usageText(usage);
+  const table = node("table");
+  const head = node("tr");
+  for (const title of ["Turn", "Tokens", "Cumulative tokens"]) {
+    const cell = node("th", title);
+    cell.scope = "col";
+    head.append(cell);
+  }
+  const headers = node("thead");
+  headers.append(head);
+  const body = node("tbody");
+  turns.forEach((turn, index) => {
+    const row = node("tr");
+    row.append(node("td", String(index + 1)), node("td", show(turn.usage)), node("td", show(turn.total)));
+    body.append(row);
+  });
+  table.append(headers, body);
+  return table;
 }
 
 function usageLine(usage) {
@@ -312,7 +576,7 @@ function usageLine(usage) {
   let text = "Agent usage: " + usage.runs + (usage.runs === 1 ? " run" : " runs") +
     " · input " + number(usage.input_tokens) + " (cached " + number(usage.cached_input_tokens) +
     ") · output " + number(usage.output_tokens);
-  if (usage.cost !== null) text += " · $" + usage.cost.toFixed(4);
+  if (usage.cost !== null) text += " · estimated $" + usage.cost.toFixed(4);
   if (usage.runs_without_usage) text += " · " + usage.runs_without_usage + " without usage data";
   return text;
 }
@@ -351,22 +615,28 @@ async function showLog(task, run) {
   }
 }
 
-function openDecision(stopAttempt) {
+function needsOwner(item) {
+  return item.state === "protected" || (item.state === "confirmed" && Object.keys(item.risk_reasons || {}).length > 0);
+}
+
+function openDecision(stopAttempt, byPolicy = false) {
   const modal = $("decision-dialog");
   message(null, modal);
-  $("who").value = $("basis").value = "";
-  decision = {task: selected, fingerprint: report.fingerprint, stopAttempt};
-  $("decision-title").textContent = stopAttempt ? "Stop decision" : "Accept and close";
+  $("who").value = "";
+  $("basis").value = byPolicy ? "promotion policy: low risk" : "";
+  $("basis").readOnly = byPolicy;
+  decision = {task: selected, fingerprint: report.fingerprint, stopAttempt, byPolicy};
+  $("decision-title").textContent = stopAttempt ? "Stop decision" : byPolicy ? "Accept by policy" : "Accept and close";
   $("manual").replaceChildren();
   if (stopAttempt) {
     $("manual").append(node("p", "Confirm that you checked the processes stopped before running again."));
   } else {
-    for (const item of report.criteria.filter((entry) => entry.state === "protected")) {
+    for (const item of report.criteria.filter(needsOwner)) {
       const label = node("label");
       const input = node("input");
       input.type = "checkbox";
       input.value = item.id;
-      label.append(input, " I reviewed the test changes · " + item.id);
+      label.append(input, " I reviewed " + item.id + (item.risk ? " · " + item.risk.level + " risk" : " · test changes"));
       $("manual").append(label);
     }
   }
@@ -379,11 +649,73 @@ function submit(form, action) {
     event.preventDefault();
     const submitter = event.submitter;
     if (submitter) submitter.disabled = true;
-    perform(action, element.closest("dialog")).finally(() => {
+    perform(() => action(event), element.closest("dialog")).finally(() => {
       if (submitter) submitter.disabled = false;
     });
   });
 }
+
+const reasonLabels = {
+  high_risk_path: "High-risk files changed",
+  high_risk_criterion: "High-risk criterion",
+  test_files_changed: "Check files changed",
+  base_unavailable: "Base check unavailable",
+  tests_missing: "Tests missing",
+  tests_skipped: "Tests newly skipped",
+  base_list_unavailable: "Base test list unavailable",
+  other: "Other",
+  test_passes_on_base: "Test passes on the base",
+  failed: "Criterion failed",
+};
+
+function reviewRows(title, categories) {
+  const section = node("section");
+  section.append(node("h3", title));
+  const entries = Object.entries(categories);
+  if (!entries.length) {
+    section.append(node("p", "No recorded reasons in this period."));
+    return section;
+  }
+  const table = node("table");
+  table.setAttribute("aria-label", title);
+  const header = table.createTHead().insertRow();
+  for (const heading of ["Reason", "Cards", "Checks", "Accepted manually", "Example cards"]) {
+    const cell = node("th", heading);
+    cell.scope = "col";
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const [category, stats] of entries) {
+    const row = body.insertRow();
+    const label = node("th", reasonLabels[category] || category);
+    label.scope = "row";
+    row.append(label);
+    for (const value of [stats.cards, stats.checks, stats.accepted_manually, stats.example_cards.join(", ")]) {
+      row.append(node("td", value));
+    }
+  }
+  section.append(table);
+  return section;
+}
+
+async function loadReviewStats() {
+  const query = {};
+  if ($("review-since").value) query.since = $("review-since").value;
+  if ($("review-until").value) query.until = $("review-until").value;
+  const result = await api("review-stats", query);
+  $("review-coverage").textContent = result.unrecorded_attempts
+    ? result.coverage_note + " · Earlier checks in this period: " + result.unrecorded_attempts
+    : "";
+  $("review-results").replaceChildren(
+    reviewRows("Needs manual review", result.manual), reviewRows("Failed criteria", result.failures));
+}
+
+const reviewDialog = $("review-stats-dialog");
+$("review-stats").onclick = () => {
+  reviewDialog.showModal();
+  $("review-period").requestSubmit();
+};
+submit("review-period", loadReviewStats);
 
 for (const item of tabs) {
   item.addEventListener("click", () => changeTab(item.dataset.tab));
@@ -403,6 +735,18 @@ $("run-dialog").addEventListener("close", () => {
   active = undefined;
   sessionStorage.removeItem("adbl-run");
 });
+function openReceipts() {
+  message(null, $("receipts-dialog"));
+  $("receipt-path").value = "";
+  $("receipts-dialog").showModal();
+}
+
+submit("receipts-form", async () => {
+  await api("receipts", {}, {task: selected, path: $("receipt-path").value});
+  $("receipts-dialog").close();
+  await refresh();
+});
+
 $("attach").onclick = () => {
   message(null, $("attach-dialog"));
   $("log-path").value = $("log-executor").value = "";
@@ -426,6 +770,7 @@ $("check").onclick = () => perform(async () => {
   } finally { await refresh(); }
 });
 $("close").onclick = () => openDecision();
+$("close-policy").onclick = () => openDecision(undefined, true);
 $("latest").onclick = () => perform(() => showRun(selected, report.attempts.at(-1).id));
 $("handoff").onclick = () => perform(async () => {
   const task = selected;
@@ -442,26 +787,38 @@ submit("new-form", async () => {
   await taskList();
   await select(result.id);
 });
-submit("attach-form", async () => {
+async function stopFollow(task, run) {
+  await api("stop-follow", {}, {task, run});
+  await refresh();
+}
+
+$("stop-follow").onclick = () => perform(async () => {
+  const run = report.runs.findLast(item => item.status === "following");
+  if (run) await stopFollow(selected, run.id);
+});
+
+submit("attach-form", async (event) => {
   const task = selected;
-  const result = await api("attach-log", {}, {task, path: $("log-path").value,
+  const follow = event.submitter?.value === "follow";
+  const result = await api(follow ? "follow-log" : "attach-log", {}, {task, path: $("log-path").value,
     protocol: $("log-protocol").value, executor: $("log-executor").value});
   $("attach-dialog").close();
   tab = "history";
   await refresh();
-  await showLog(task, result.run);
+  if (follow) schedulePoll(100);
+  else await showLog(task, result.run);
 });
 submit("decision-form", async () => {
   const values = {who: $("who").value, basis: $("basis").value};
   const unchecked = [...$("manual").querySelectorAll("input[type=checkbox]:not(:checked)")];
   if (!decision.stopAttempt && unchecked.length) {
-    throw Error("The test differs from the base. Review its diff on the Review tab and tick: " +
+    throw Error("Review the evidence and tick the required criteria: " +
       unchecked.map((item) => item.value).join(", "));
   }
   if (decision.stopAttempt) {
     await api("resolve-stop", {}, {attempt: decision.stopAttempt, ...values});
   } else await api("close", {}, {
-    task: decision.task, fingerprint: decision.fingerprint, ...values,
+    task: decision.task, fingerprint: decision.fingerprint, by_policy: decision.byPolicy, ...values,
     manual: [...$("manual").querySelectorAll("input:checked")].map((item) => item.value),
   });
   tab = "history";
@@ -482,9 +839,14 @@ async function initialize() {
   if (!selected) return;
   await select(selected);
   const remembered = JSON.parse(sessionStorage.getItem("adbl-run") || "null");
-  const latest = report.attempts.at(-1);
+  const latest = report?.attempts.at(-1);
   if (remembered) await showRun(remembered.task, remembered.attempt);
   else if (latest?.status === "running") await showRun(selected, latest.id);
+}
+
+function schedulePoll(delay) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, delay);
 }
 
 async function poll() {
@@ -497,6 +859,9 @@ async function poll() {
     if (active) await pollRun();
     else if (selected && !document.querySelector("dialog[open]")) await refresh();
   } catch (error) { message(error); }
-  finally { setTimeout(poll, active ? 650 : 3500); }
+  finally {
+    const following = report?.runs.some(run => run.status === "following");
+    schedulePoll(active ? 650 : (following ? 750 : 2700));
+  }
 }
-perform(initialize).finally(() => setTimeout(poll, 650));
+perform(initialize).finally(() => schedulePoll(650));

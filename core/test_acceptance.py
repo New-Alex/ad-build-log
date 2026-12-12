@@ -46,7 +46,7 @@ class AcceptanceTests(unittest.TestCase):
             "criteria": [
                 {"id": "C1", "label": "Zero", "test": "test_zero_is_not_missing"},
                 {"id": "C2", "label": "No data", "test":
-                 "tests.test_progress.ProgressLabelTests.test_missing_value"},
+                 "tests.test_progress.ProgressLabelTests.test_missing_value", "must_fail_on_base": False},
             ],
             "proposals": [{"title": "Limit the fraction", "source": "progress.py · 125%"}],
         }), encoding="utf-8")
@@ -113,6 +113,29 @@ class AcceptanceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(db.execute("SELECT body FROM summaries").fetchone()[0], summary)
+
+    def test_same_size_and_mtime_change_stales_evidence(self):
+        self.git("switch", "fix")
+        self.cli("check", "T1")
+        self.close_task()
+        original = self.status("confirmed", "confirmed")
+        self.assertTrue(original["closed"])
+
+        path = self.repo / "progress.py"
+        before = path.stat()
+        source = path.read_bytes()
+        modified = source.replace(b"no data", b"no info", 1)
+        self.assertNotEqual(modified, source)
+        path.write_bytes(modified)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns),
+                         (before.st_size, before.st_mtime_ns))
+
+        report = self.status("stale", "stale")
+        self.assertFalse(report["closed"])
+        self.assertNotEqual(report["fingerprint"], original["fingerprint"])
+        self.assertIn("modified progress.py", report["criteria"][0]["reason"])
+        self.close_task(code=2)
 
     def test_conftest_and_pytest_settings_need_review(self):
         self.git("switch", "fix")

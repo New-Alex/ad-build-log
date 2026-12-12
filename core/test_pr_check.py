@@ -122,6 +122,26 @@ class PrCriterionTests(unittest.TestCase):
         self.assertEqual(report["decisions"][-1]["attempt"], attempt)
         self.assertEqual(decision, report["decisions"][-1]["id"])
 
+    def test_pr_only_card_can_require_a_review_for_high_risk_paths(self):
+        self.answers = [(0, answer(), "")]
+        task = self.app.task("T1")
+        config = Path(task["config"])
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        settings["risk"] = {"high_paths": ["migrations/**"]}
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        migrations = Path(task["repo"]) / "migrations"
+        migrations.mkdir()
+        (migrations / "001.sql").write_text("SELECT 1;", encoding="utf-8")
+        self.app.run("T1")
+        report = self.app.status("T1")
+        self.assertEqual(report["criteria"][0]["state"], "confirmed")
+        self.assertEqual(report["risk"]["high_files"], ["migrations/001.sql"])
+        with self.assertRaisesRegex(ValueError, "migrations/001.sql"):
+            self.close()
+        self.assertEqual(self.app.review_stats()["manual"]["high_risk_path"]["checks"], 1)
+        self.app.close("T1", "Owner", "Reviewed migration", ["C1"])
+        self.assertTrue(self.app.status("T1")["closed"])
+
     def test_not_ready_prs_block_close_with_reason(self):
         for name, reply, reason in (
             ("red", (0, answer(checks=RED), ""), "CI not green: lint FAILURE"),

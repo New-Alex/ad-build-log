@@ -8,7 +8,8 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="bar"><strong>AD Build Log</strong><span>Local acceptance</span></header>
+  <header class="bar"><strong>AD Build Log</strong><div class="actions"><button id="review-stats" type="button">Manual review reasons</button>
+    <button id="cost-stats" type="button">Cost of verified results</button></div></header>
   <div class="layout">
     <aside>
       <div class="queue"><h1>Cards</h1><button id="new" type="button">New card</button></div>
@@ -22,13 +23,19 @@
           <p id="identity"></p>
           <h2 id="goal"></h2>
           <p id="status"></p>
+          <p id="risk-status" hidden></p>
+          <p id="budget-status" role="status" hidden></p>
           <div class="actions">
             <button class="primary" id="check">Check</button>
             <button id="attach">Attach agent log</button>
+            <button id="stop-follow" hidden>Stop following</button>
             <button id="close">Accept and close</button>
+            <button id="close-policy" hidden>Accept by policy</button>
             <button id="handoff">Hand off</button>
             <button id="latest" hidden>Check window</button>
           </div>
+          <p id="reported-charge" hidden></p>
+          <ul id="parallel-follows" hidden aria-label="Live agent usage"></ul>
         </div>
         <div class="tabs" role="tablist" aria-label="Card sections">
           <button id="tab-brief" role="tab" aria-controls="content" data-tab="brief">Brief</button>
@@ -40,6 +47,33 @@
       </section>
     </main>
   </div>
+  <dialog id="review-stats-dialog" aria-labelledby="review-stats-title">
+    <h2 id="review-stats-title">Manual review reasons</h2>
+    <form id="review-period" class="actions">
+      <label>From <input id="review-since" type="date"></label>
+      <label>Through <input id="review-until" type="date"></label>
+      <button class="primary">Apply</button>
+    </form>
+    <p class="dialog-error" role="alert" hidden></p>
+    <p id="review-coverage" role="status"></p>
+    <div id="review-results"></div>
+    <button type="button" data-dismiss>Close</button>
+  </dialog>
+  <dialog id="cost-dialog" aria-labelledby="cost-title">
+    <h2 id="cost-title">Cost of verified results</h2>
+    <form id="cost-period" class="actions">
+      <label>From <input id="cost-since" type="date"></label>
+      <label>Through <input id="cost-until" type="date"></label>
+      <label>Group by <select id="cost-group"><option>day</option><option>week</option><option>month</option>
+        <option>model</option><option>provider</option><option>executor</option></select></label>
+      <button class="primary">Apply</button>
+    </form>
+    <p class="dialog-error" role="alert" hidden></p>
+    <p id="cost-period-note"></p>
+    <div id="cost-results" class="table-scroll"></div>
+    <div class="actions"><a id="cost-csv" download="verified-results.csv" hidden>Download CSV</a>
+      <button type="button" data-dismiss>Close</button></div>
+  </dialog>
   <dialog id="new-dialog">
     <form id="new-form">
       <h2>New card</h2>
@@ -69,10 +103,18 @@
   <dialog id="attach-dialog">
     <form id="attach-form">
       <h2>Attach agent log</h2>
-      <p>Run the agent yourself (Codex CLI with <code>--json</code>, Claude Code with <code>--output-format stream-json --verbose</code>) and save its output to a file. The panel reads the events and token usage. It does not run the agent and does not trust its final message: run Check after the agent's changes.</p>
+      <p>Run the agent yourself (Codex CLI with <code>--json</code>, Claude Code with <code>--output-format stream-json --verbose</code>) and save its output to a file. For an interactive session, choose its local session JSONL file. The panel reads its usage and turn boundaries. It does not run the agent and does not trust its final message: run Check after the agent's changes.</p>
       <label>Log file path<input id="log-path" required spellcheck="false"></label>
-      <label>Log format<select id="log-protocol"><option value="codex">Codex CLI (JSONL)</option><option value="claude">Claude Code (stream-json)</option></select></label>
+      <label>Log format<select id="log-protocol"><option value="codex">Codex CLI (JSONL)</option><option value="claude">Claude Code (stream-json)</option><option value="codex-session">Codex session (rollout)</option><option value="claude-session">Claude Code session</option><option value="gemini-session">Gemini CLI session</option><option value="deepseek-api">DeepSeek API usage</option><option value="kimi-api">Kimi API usage</option><option value="provider-api">Other API provider usage</option><option value="cursor-usage">Cursor conversation usage</option></select></label>
       <label>Name for prices in the config (optional)<input id="log-executor" spellcheck="false"></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary">Attach</button><button type="submit" value="follow">Follow log</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="receipts-dialog" aria-labelledby="receipts-title">
+    <form id="receipts-form">
+      <h2 id="receipts-title">Attach OpenRouter receipts</h2>
+      <label>JSON or JSONL file path<input id="receipt-path" required spellcheck="false"></label>
       <p class="dialog-error" role="alert" hidden></p>
       <div class="actions"><button class="primary">Attach</button><button type="button" data-dismiss>Cancel</button></div>
     </form>

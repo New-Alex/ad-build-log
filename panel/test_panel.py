@@ -106,17 +106,18 @@ class PanelTests(unittest.TestCase):
         self.assertEqual([row["state"] for row in report["criteria"]], ["failed", "failed"])
         self.assertEqual(report["criteria"][0]["evidence"]["details"]["location"], "tests/test_progress.py:23")
         self.close_task(report, code=400)
+        self.git("switch", "fix")
         testfile = self.repo / "tests/test_progress.py"
         testfile.write_text(testfile.read_text(encoding="utf-8").replace(
-            'self.assertEqual(progress_label(0.0), "0%")',
-            'self.assertIn(progress_label(0.0), ("0%", "no data"))',
+            '        self.assertEqual(progress_label(0.0), "0%")',
+            '        # Reviewed test edit\n        self.assertEqual(progress_label(0.0), "0%")',
         ), encoding="utf-8")
         self.git("update-index", "--assume-unchanged", "tests/test_progress.py")
         self.wait_attempt(self.start())
         report = self.status()
         self.assertEqual([row["state"] for row in report["criteria"]], ["protected", "protected"])
         self.assertIn("tests/test_progress.py", report["criteria"][0]["protected_files"])
-        self.assertIn("+        self.assertIn", self.get(
+        self.assertIn("+        # Reviewed test edit", self.get(
             "/api/file", task="T-1", file="tests/test_progress.py")["diff"])
         self.close_task(report, code=400)
         self.close_task(report, ["C1", "C2"])
@@ -143,6 +144,27 @@ class PanelTests(unittest.TestCase):
         saved = preview["body"] + "\nManual note"
         self.post("/api/summary", {"task": "T-1", "fingerprint": preview["fingerprint"], "body": saved})
         self.assertEqual(self.status()["summaries"][0]["body"], saved)
+
+    def test_early_rejection_drains_the_body_or_closes_the_connection(self):
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        with closing(client):
+            client.request("POST", "/api/tasks", b"x" * 200_000,
+                           {"Origin": "https://foreign.invalid", "Content-Type": "application/json"})
+            response = client.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertIn("origin", json.loads(response.read())["error"])
+            client.request("GET", "/api/session")
+            response = client.getresponse()
+            self.assertEqual(json.loads(response.read())["token"], self.token)
+            client.request("POST", "/api/tasks", headers={
+                "Origin": self.server.origin, "X-CSRF-Token": self.token,
+                "Content-Type": "application/json", "Content-Length": "2000000",
+            })
+            response = client.getresponse()
+            self.assertEqual((response.status, response.getheader("Connection")), (400, "close"))
+            self.assertIn("size", json.loads(response.read())["error"])
+            self.assertIsNone(client.sock)
+            self.assertEqual(self.get("/api/session")["token"], self.token)
 
     def test_loopback_guards_and_parallel_request(self):
         self.assertEqual(self.server.socket.getsockname()[0], "127.0.0.1")

@@ -18,6 +18,9 @@ python -m unittest -v
 On `main`: 5 tests, 1 failure (`test_zero_is_not_missing`: `'no data' != '0%'`).
 On `fix`: 5 tests, all pass.
 
+Run `python -m pytest -q` from the repository root to include the two parameters in `tests/progress_pytest_test.py`. The `zero` parameter fails on `main` and passes on `fix`. Unittest discovers the original five tests.
+
+
 ## Finding for a proposal
 `done_fraction(5, 4)` returns `1.25`, so `progress_label` prints `125%`. That is outside the task. The executor records it as a proposal for a new card instead of fixing it quietly.
 

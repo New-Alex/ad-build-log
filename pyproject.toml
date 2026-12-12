@@ -25,7 +25,7 @@ Homepage = "https://github.com/New-Alex/ad-build-log"
 ad-build-log = "ad_build_log.cli:main"
 
 [tool.setuptools]
-packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.panel", "ad_build_log.example"]
+packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.core.adapters", "ad_build_log.panel", "ad_build_log.example"]
 
 [tool.setuptools.package-dir]
 "ad_build_log.core" = "core"

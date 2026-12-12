@@ -6,7 +6,9 @@ gives prices per million tokens; the code has no prices of its own.
 """
 
 import json
-import math
+from decimal import Decimal, localcontext
+
+import usage_ledger
 from pathlib import Path
 
 PRICE_KEYS = ("input", "cached_input", "output")
@@ -15,7 +17,7 @@ PRICE_KEYS = ("input", "cached_input", "output")
 def read_prices(config_path, executor):
     """Prices of one executor from the config, or (None, reason)."""
     try:
-        config = json.loads(Path(config_path).read_text(encoding="utf-8-sig"))
+        config = json.loads(Path(config_path).read_text(encoding="utf-8-sig"), parse_float=Decimal)
     except (OSError, ValueError) as error:
         return None, f"config not readable: {error}"
     raw = (config.get("executors") or {}).get(executor, {}).get("prices")
@@ -26,15 +28,24 @@ def read_prices(config_path, executor):
     prices = {}
     for key in PRICE_KEYS:
         value = raw.get(key, raw.get("input") if key == "cached_input" else None)
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        if type(value) not in (int, Decimal) or not Decimal(value).is_finite() or value < 0 or Decimal(value) > Decimal("1.7976931348623157e308"):
             return None, "invalid prices"
-        prices[key] = float(value)
+        prices[key] = Decimal(value)
     return prices, None
 
 
 def empty():
     return {"runs": 0, "runs_without_usage": 0, "input_tokens": 0, "cached_input_tokens": 0,
-            "output_tokens": 0, "cost": 0.0, "priced": True, "notes": []}
+            "output_tokens": 0, "cost": Decimal(0), "priced": True, "notes": []}
+
+
+def estimate(usage, prices):
+    if prices is None or not {"input_tokens", "output_tokens"} <= usage.keys():
+        return None
+    entered = usage["input_tokens"]
+    cached = min(usage.get("cached_input_tokens", 0), entered)
+    return ((entered - cached) * prices["input"] + cached * prices["cached_input"]
+            + usage["output_tokens"] * prices["output"]) / 1_000_000
 
 
 def add_run(total, usage, prices, note=None):
@@ -70,21 +81,22 @@ def finish(total):
     """Round the cost and drop it when some runs had no prices."""
     result = dict(total)
     cost = total["cost"]
-    known = total["priced"] and total["runs"] > total["runs_without_usage"] and math.isfinite(cost)
-    result["cost"] = round(cost, 6) if known else None
+    known = total["priced"] and total["runs"] > total["runs_without_usage"] and cost.is_finite()
+    with localcontext() as context:
+        context.prec = max(28, cost.adjusted() + 9) if known else 28
+        result["cost"] = float(round(cost, 6)) if known else None
     return result
 
 
 def collect(db, task, by_executor):
     """Add the finished runs of one card to by_executor, unrounded."""
     prices_cache = {}
-    for row in db.execute("SELECT executor, usage FROM runs WHERE task=? AND status!='running' ORDER BY id",
-                          (task["id"],)):
+    for row in usage_ledger.summary_rows(db, task["id"]):
         name = row["executor"]
         if name not in prices_cache:
             prices_cache[name] = read_prices(task["config"], name)
         prices, reason = prices_cache[name]
-        usage = json.loads(row["usage"]) if row["usage"] else None
+        usage = usage_ledger.counts(row)
         add_run(by_executor.setdefault(name, empty()), usage, prices, f"{name}: {reason}" if reason else None)
 
 
@@ -96,6 +108,13 @@ def card_usage(db, task):
     for part in by_executor.values():
         merge(total, part)
     return {"total": finish(total), "executors": {name: finish(part) for name, part in by_executor.items()}}
+
+
+def run_cost(task, executor, usage):
+    prices, reason = read_prices(Path(task["config"]), executor)
+    total = empty()
+    add_run(total, usage, prices, reason)
+    return finish(total)["cost"]
 
 
 def describe(usage):

@@ -2,7 +2,7 @@
 
     ad-build-log panel --db cards.sqlite --config checks.json [--port 8765]
     ad-build-log example C:\\ad-build-log-demo\\repo
-    ad-build-log --db cards.sqlite create|check|status|close|summary|attach-log|stats|resolve-stop ...
+    ad-build-log --db cards.sqlite create|check|status|close|summary|attach-log|attach-receipts|stats|resolve-stop ...
 """
 
 from pathlib import Path
@@ -35,9 +35,9 @@ def main(argv=None):
             return 2
         import make_example
         try:
-            print(make_example.build(argv[1]))
-        except FileExistsError:
-            print(f"Folder already exists: {argv[1]}", file=sys.stderr)
+            print(make_example.demo(argv[1]))
+        except FileExistsError as error:
+            print(str(error), file=sys.stderr)
             return 2
         return 0
     import acceptance
