@@ -5,6 +5,10 @@ import sqlite3
 import json
 
 import usage_ledger
+import collaboration
+import panel_feed
+import history_chain
+import orchestrators
 
 
 SCHEMA = """
@@ -127,7 +131,7 @@ CREATE TABLE IF NOT EXISTS decision_review_reasons (
 
 def initialize(db, timestamp):
     db.execute("PRAGMA journal_mode=WAL")
-    migrations = (initial, unified_usage, per_turn_history, card_risk, card_budget)
+    migrations = (initial, unified_usage, per_turn_history, card_risk, card_budget, card_guidance, collaboration.migrate, panel_feed.migrate, history_chain.migrate, orchestrators.migrate)
     while True:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -250,4 +254,11 @@ def card_budget(db, timestamp):
         task TEXT NOT NULL REFERENCES tasks(id), state TEXT NOT NULL, at TEXT NOT NULL,
         run INTEGER NOT NULL REFERENCES runs(id), data TEXT NOT NULL,
         PRIMARY KEY(task,state)
+    )""")
+
+
+def card_guidance(db, timestamp):
+    add_columns(db, "criteria", (("pending_test", "INTEGER NOT NULL DEFAULT 0"),))
+    db.execute("""CREATE TABLE task_proof (
+        task TEXT PRIMARY KEY REFERENCES tasks(id), settings TEXT NOT NULL
     )""")

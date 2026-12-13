@@ -1,6 +1,7 @@
 """Record why evidence needs review and summarize the recorded history."""
 
 from datetime import date
+from proof_checks import reasons as proof_reasons
 
 
 
@@ -21,9 +22,9 @@ def date_bound(value):
 def categories(passed, details, protected, comparison):
     base = details.get("base", {})
     if not passed:
-        return {"test_passes_on_base" if base.get("status") == "ok" else "failed":
+        return {**proof_reasons(details), "test_passes_on_base" if base.get("status") == "ok" else "failed":
                 details.get("reason") or details.get("message")}
-    reasons = {}
+    reasons = proof_reasons(details)
     if protected:
         reasons["test_files_changed"] = ", ".join(protected)
     if base.get("status") == "unavailable":
@@ -38,10 +39,12 @@ def categories(passed, details, protected, comparison):
     return reasons
 
 
-def record_decision(db, decision, criteria, comparison):
+def record_decision(db, decision, criteria, comparison, *, accepted_with_failures=False):
     rows = []
     for criterion in criteria:
         categories_for_decision = dict(criterion.get("risk_reasons", {}))
+        if accepted_with_failures:
+            categories_for_decision["run_failures"] = None
         if criterion["state"] == "protected":
             protected = categories(True, criterion["evidence"]["details"], criterion["protected_files"], comparison or {})
             categories_for_decision.update(protected or {"other": None})

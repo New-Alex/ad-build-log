@@ -134,13 +134,16 @@ async function refresh() {
     current.criteria.some((criterion) => !["confirmed", "protected"].includes(criterion.state));
   const policy = current.risk;
   const riskText = policy?.high_files.length ? "High-risk files changed: " + policy.high_files.join(", ")
+    : !current.closed && policy?.policy_blocker ? policy.policy_blocker
     : policy?.ready && !current.closed ? "Ready to accept by policy (low risk)" : "";
   $("risk-status").hidden = !riskText;
   $("risk-status").textContent = riskText;
   $("close-policy").hidden = !policy?.ready || current.closed;
   $("close-policy").disabled = Boolean(current.tree_blocker);
   showBudget(current.budget);
+  renderGuidance(current);
   $("latest").hidden = !latest;
+  if (tab === "work") workspace.tick(current);
   const next = JSON.stringify([tab, current]);
   if (rendered !== next) {
     rendered = next;
@@ -259,6 +262,11 @@ function renderContent() {
   }
   const content = $("content");
   content.setAttribute("aria-labelledby", "tab-" + tab);
+  if (tab === "work") {
+    workspace.mount(content, report);
+    return;
+  }
+  workspace.stop();
   content.replaceChildren();
   if (report.tree_blocker) {
     const blocker = report.tree_blocker;
@@ -288,6 +296,9 @@ function renderContent() {
     }
     content.append(list);
   } else if (tab === "history") {
+    for (const entry of report.publications || []) {
+      content.append(node("p", formatTime(entry.at) + " · GitHub " + entry.kind + " · " + entry.result));
+    }
     if (report.usage?.total.runs) {
       content.append(node("h3", "Agent usage"));
       content.append(node("p", usageLine(report.usage.total)));
@@ -406,6 +417,7 @@ function renderContent() {
       if (item.evidence) {
         const evidence = item.evidence;
         const details = evidence.details;
+        if (details.proof) row.append(proofEvidence(details.proof));
         row.append(button("Evidence · attempt " + evidence.attempt,
           () => showRun(report.task.id, evidence.attempt), "link"));
         if (details.test) row.append(node("p", details.test),
@@ -656,7 +668,13 @@ function submit(form, action) {
 }
 
 const reasonLabels = {
+  test_not_sensitive: "Test passes after reverting the change",
+  weak_test: "Test missed mutations",
+  flaky: "Test result changed across repeats",
+  test_weakened: "A check was skipped or weakened",
+  proof_incomplete: "Test proof incomplete",
   high_risk_path: "High-risk files changed",
+  run_failures: "Tests failed in the last run",
   high_risk_criterion: "High-risk criterion",
   test_files_changed: "Check files changed",
   base_unavailable: "Base check unavailable",
@@ -752,7 +770,7 @@ $("attach").onclick = () => {
   $("log-path").value = $("log-executor").value = "";
   $("attach-dialog").showModal();
 };
-$("new").onclick = () => {
+$("manual-card").onclick = () => {
   message(null, $("new-dialog"));
   $("new-dialog").showModal();
 };
@@ -768,6 +786,15 @@ $("check").onclick = () => perform(async () => {
     const result = await api("check", {}, {task});
     await showRun(task, result.attempt);
   } finally { await refresh(); }
+});
+$("certificate").onclick = () => perform(async () => {
+  const task = selected;
+  const result = await api("certificate", {task});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([result.html], {type: "text/html"}));
+  link.download = "certificate-" + task.replace(/[^a-z0-9_-]/gi, "_") + ".html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 });
 $("close").onclick = () => openDecision();
 $("close-policy").onclick = () => openDecision(undefined, true);
@@ -801,7 +828,7 @@ submit("attach-form", async (event) => {
   const task = selected;
   const follow = event.submitter?.value === "follow";
   const result = await api(follow ? "follow-log" : "attach-log", {}, {task, path: $("log-path").value,
-    protocol: $("log-protocol").value, executor: $("log-executor").value});
+    protocol: $("log-protocol").value, executor: $("log-executor").value, role: $("log-role").value});
   $("attach-dialog").close();
   tab = "history";
   await refresh();
@@ -835,6 +862,8 @@ submit("summary-form", async () => {
 
 async function initialize() {
   token = (await api("session")).token;
+  await adapterState();
+  setInterval(() => perform(() => adapterState(true)), 4000);
   await taskList();
   if (!selected) return;
   await select(selected);
@@ -865,3 +894,186 @@ async function poll() {
   }
 }
 perform(initialize).finally(() => schedulePoll(650));
+
+
+function renderGuidance(current) {
+  const guidance = current.guidance;
+  const next = $("next-step");
+  next.textContent = guidance.label;
+  const actions = {check: "check", accept: "close", manual: "close", policy: "close-policy",
+    handoff: "handoff", "check-window": "latest"};
+  next.onclick = guidance.action === "write-test"
+    ? () => perform(() => linkTest(current))
+    : () => $(actions[guidance.action]).click();
+  for (const id of ["check", "close", "close-policy", "latest", "handoff"]) {
+    if (id === "close-policy" && !current.risk?.ready) continue;
+    if (id === "latest" && !current.attempts.length) continue;
+    $(id).hidden = actions[guidance.action] === id;
+  }
+  $("why").hidden = current.closed;
+  const items = guidance.reasons.map(reason => {
+    const row = node("li", (reason.criterion ? reason.criterion + " · " : "") + reason.reason + " · " + reason.action);
+    if (reason.test) row.append(" · " + reason.test);
+    if (reason.file && current.files.includes(reason.file)) row.append(" ", openFile(reason.file));
+    if (reason.attempt) row.append(" ", button("Check log", () => showRun(current.task.id, reason.attempt), "link"));
+    return row;
+  });
+  $("why-reasons").replaceChildren(...(items.length ? items : [node("li", "The card is ready for your decision.")]));
+}
+
+let proposedProject;
+let discoveredTests = [];
+
+$("new-project").onclick = () => {
+  message(null, $("project-dialog"));
+  $("project-dialog").showModal();
+};
+
+$("project-repo").oninput = () => { $("save-project").disabled = true; };
+$("detect-project").onclick = () => perform(async () => {
+  proposedProject = await api("project-inspect", {}, {repo: $("project-repo").value});
+  $("project-repo").value = proposedProject.repo;
+  $("detected-runner").textContent = "Detected " + proposedProject.runner;
+  $("project-argv").value = proposedProject.check.argv.join("\n");
+  $("project-config").value = proposedProject.repo + ".checks.json";
+  $("save-project").disabled = false;
+}, $("project-dialog"));
+
+submit("project-form", async () => {
+  const repo = proposedProject.repo;
+  const check = {...proposedProject.check, argv: $("project-argv").value.split(/\r?\n/).filter(Boolean)};
+  const project = await api("project-save", {}, {repo, config: $("project-config").value, check});
+  $("guided-repo").value = repo;
+  $("guided-config").value = project.config;
+  $("project-dialog").close();
+  $("new").click();
+});
+
+function testChoices(element, selected = "", includePending = true) {
+  const options = [new Option(includePending ? "Test not written yet" : "Choose a test", "")];
+  for (const name of discoveredTests) options.push(new Option(name, name));
+  if (selected && !discoveredTests.includes(selected)) options.push(new Option(selected, selected));
+  element.replaceChildren(...options);
+  element.value = selected;
+}
+
+function criterionField() {
+  const row = node("fieldset");
+  const title = node("legend", "Expected behavior");
+  const expected = node("label", "Describe what should happen");
+  const input = node("input");
+  input.required = true;
+  expected.append(input);
+  const test = node("label", "Which test verifies it?");
+  const select = node("select");
+  testChoices(select);
+  test.append(select);
+  row.append(title, expected, test);
+  $("guided-criteria").append(row);
+}
+
+$("new").onclick = () => {
+  if (!$("guided-criteria").children.length) criterionField();
+  message(null, $("guided-dialog"));
+  $("guided-dialog").showModal();
+};
+
+$("add-criterion").onclick = criterionField;
+$("suggest-tests").onclick = () => perform(async () => {
+  const repo = $("guided-repo").value;
+  const query = [$("guided-goal").value, ...Array.from($("guided-criteria").querySelectorAll("input"), i => i.value)].join(" ");
+  const inspected = await api("project-inspect", {}, {repo, query});
+  discoveredTests = inspected.tests;
+  for (const select of $("guided-criteria").querySelectorAll("select")) testChoices(select, select.value);
+  $("test-suggestions").textContent = discoveredTests.length + " tests found";
+}, $("guided-dialog"));
+
+submit("guided-form", async () => {
+  const criteria = Array.from($("guided-criteria").children, (row, index) => {
+    const test = row.querySelector("select").value;
+    return {id: "C" + (index + 1), label: row.querySelector("input").value,
+      ...(test ? {test} : {pending_test: true})};
+  });
+  const brief = {id: $("guided-id").value, goal: $("guided-goal").value, base: $("guided-base").value,
+    check: $("guided-check").value, criteria, risk: {default: $("guided-risk").value}};
+  if ($("guided-budget").value) brief.budget = {usd: $("guided-budget").value};
+  const result = await api("guided-card", {}, {repo: $("guided-repo").value, config: $("guided-config").value, brief});
+  $("guided-dialog").close();
+  $("guided-criteria").replaceChildren();
+  $("guided-id").value = "";
+  $("guided-goal").value = "";
+  await taskList();
+  await select(result.id);
+});
+
+let linking;
+async function linkTest(current) {
+  const criterion = current.criteria.find(item => item.pending_test);
+  const inspected = await api("project-inspect", {}, {repo: current.task.repo, query: criterion.label});
+  discoveredTests = inspected.tests;
+  linking = {task: current.task.id, criterion: criterion.id};
+  testChoices($("link-choice"), "", false);
+  message(null, $("link-dialog"));
+  $("link-dialog").showModal();
+}
+
+submit("link-form", async () => {
+  await api("link-test", {}, {...linking, test: $("link-choice").value});
+  $("link-dialog").close();
+  await refresh();
+});
+
+
+function proofEvidence(proof) {
+  const panel = node("details");
+  const title = proof.valid_mutations != null
+    ? "Test proof · caught " + proof.caught + " of " + proof.valid_mutations + " mutations"
+    : "Test proof";
+  panel.append(node("summary", title));
+  if (proof.problem) panel.append(node("p", proof.problem));
+  if (proof.repeats?.length) panel.append(node("p", "Repeated results: " + proof.repeats.map(result => result ?? "unavailable").join(", ")));
+  for (const issue of proof.weakened || []) {
+    panel.append(node("p", issue.reason + " · " + issue.path + ":" + issue.line + " · " + issue.quote));
+  }
+  for (const change of [...(proof.reverts || []), ...(proof.mutations || [])]) {
+    panel.append(node("p", change.outcome + " · " + change.path + ":" + change.line + " · " +
+      change.original + " → " + change.replacement));
+  }
+  return panel;
+}
+
+let pendingAdapter, pollingAdapter = false;
+async function adapterState(poll = false) {
+  if (pollingAdapter) return;
+  pollingAdapter = true;
+  try {
+    let info = await api("adapter");
+    if (poll && info.state === "enabled") {
+      info = await api("adapter", {}, {action:"poll"});
+      const known = new Set([...$("tasks").children].map(item => item.dataset.task));
+      if (info.sessions.some(session => !known.has(session.task))) {
+        await taskList();
+        if (selected && !report) await select(selected);
+      }
+    }
+    $("adapter").textContent = "Adapter · " + info.state;
+    if (!$("adapter-dialog").open) {
+      pendingAdapter = info.token;
+      $("adapter-state").textContent = info.name + " · " + info.state;
+      $("adapter-reads").textContent = info.reads.join("\n") || "No routes. Use adapter enable mco --manifest FILE.";
+      $("adapter-confirm").hidden = info.state !== "pending";
+      $("adapter-disable").hidden = info.state === "disabled";
+    }
+  } finally { pollingAdapter = false; }
+}
+$("adapter").onclick = () => perform(async () => {
+  await adapterState();
+  $("adapter-dialog").showModal();
+});
+for (const action of ["confirm", "disable"]) {
+  $("adapter-" + action).onclick = () => perform(async () => {
+    await api("adapter", {}, {action, token:pendingAdapter});
+    $("adapter-dialog").close();
+    await adapterState(true);
+  });
+}

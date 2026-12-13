@@ -1,6 +1,6 @@
 """Local Git acceptance checks backed by SQLite."""
 
-import fnmatch
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -12,22 +12,22 @@ from concurrent.futures import ThreadPoolExecutor
 from process_tree import process_alive
 import usage as agent_usage
 import pr_check
-import junit_report
 import review_reasons
 import risk
 import budget
 import openrouter_usage
 import database_schema
+import collaboration
+import proof_checks as test_proof
+import base_check
 from check_evidence import (
-    ALWAYS_PROTECTED,
+    ALWAYS_PROTECTED, protected_names,
     BASE_DISABLED,
     BASE_PASSED,
     STATES,
     add_base_evidence,
     base_changes,
-    base_log_paths,
-    base_overlay,
-    base_tree,
+    can_contain_tests,
     baseline_files,
     configured_command,
     current_test_results,
@@ -41,19 +41,16 @@ from check_evidence import (
     ignored_paths,
     manifest_changes,
     marked_changes,
-    materialize_base,
     named_test_paths,
     now,
     outside_repo,
     pr_of,
     read_check,
-    read_test_results,
-    remove_base,
     require_text,
     run_logged_check,
+    saved_run_failures,
     test_comparison,
     test_inventory,
-    test_lookup,
     worktree_paths,
 )
 
@@ -69,11 +66,17 @@ class Acceptance:
         if readonly:
             self.db = sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True, timeout=15)
         else:
+            if os.name == "posix":
+                if not self.database.exists():
+                    self.database.touch(mode=0o600)
+                self.database.chmod(0o600)
             self.db = sqlite3.connect(self.database, timeout=15)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         if initialize:
             database_schema.initialize(self.db, now())
+        if not readonly:
+            database_schema.history_chain.install(self.db)
 
     def task(self, task_id):
         row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -84,7 +87,7 @@ class Acceptance:
     def criteria(self, task_id):
         return self.db.execute("SELECT * FROM criteria WHERE task=? ORDER BY rowid", (task_id,))
 
-    def create(self, brief, directory):
+    def create(self, brief, directory, *, atomic=False):
         repo = (directory / require_text(brief["repo"], "repo")).resolve(strict=True)
         root = Path(os.fsdecode(git(repo, "rev-parse", "--show-toplevel").strip())).resolve()
         if repo != root:
@@ -104,7 +107,7 @@ class Acceptance:
         if not isinstance(protected, list):
             raise ValueError("protected: a list of paths or patterns is required")
         protected = {*ALWAYS_PROTECTED, *(require_text(pattern, "protected") for pattern in protected)}
-        with self.db:
+        with nullcontext() if atomic else self.db:
             self.db.execute(
                 "INSERT INTO tasks VALUES (:id,:goal,:repo,:base,:config,:check_id)", task
             )
@@ -119,15 +122,19 @@ class Acceptance:
                     if test is not None:
                         raise ValueError("A criterion uses either test or pr, not both")
                     pr_check.parse_spec(pr)
+                pending = criterion.get("pending_test", False)
+                if type(pending) is not bool or (pending and (test or pr)):
+                    raise ValueError("pending_test applies only to a criterion waiting for a test")
                 must_fail = criterion.get("must_fail_on_base", True)
                 if type(must_fail) is not bool:
                     raise ValueError("must_fail_on_base: expected a boolean")
-                self.db.execute("INSERT INTO criteria(task,id,label,test,pr,must_fail_on_base) VALUES (?,?,?,?,?,?)", (
+                self.db.execute("INSERT INTO criteria(task,id,label,test,pr,must_fail_on_base,pending_test) VALUES (?,?,?,?,?,?,?)", (
                     task_id, require_text(criterion["id"], "criterion.id"),
-                    require_text(criterion["label"], "criterion.label"), test, pr, must_fail,
+                    require_text(criterion["label"], "criterion.label"), test, pr, must_fail, pending,
                 ))
             risk.create(self.db, task, brief)
             budget.create(self.db, task, brief)
+            test_proof.save(self.db, task, brief)
             for proposal in brief.get("proposals", []):
                 self.db.execute("INSERT INTO proposals(task,title,source) VALUES (?,?,?)", (
                     task_id, require_text(proposal["title"], "proposal.title"),
@@ -163,11 +170,11 @@ class Acceptance:
     def check_config(self, task, policy=None):
         if policy is None:
             policy = risk.effective(self.db, task)
-        return risk.check_config(read_check(task), policy)
+        return test_proof.effective(self.db, task, risk.check_config(read_check(task), policy))
 
     @staticmethod
     def interrupted(pid):
-        return pid is None or (os.name == "nt" and not process_alive(pid))
+        return pid is None or not process_alive(pid)
 
     def prepare(self, task_id):
         with self.db:
@@ -200,75 +207,6 @@ class Acceptance:
                             (str(stdout), str(stderr), json.dumps(run_check["argv"], ensure_ascii=False), attempt))
         return attempt, task, check, before, stdout, stderr, report
 
-    def base_results(self, attempt, task, check, logs, names=None):
-        repo, revision = Path(task["repo"]), task["base"]
-        relative_cwd = Path(check["cwd"]).relative_to(repo)
-        listing = names is None
-        suffix = "base-list" if listing else "base"
-        overlay = {}
-        tree = None
-        if listing:
-            key_parts = [suffix, task["id"], revision, check]
-        else:
-            try:
-                tree = base_tree(repo, revision)
-                overlay = base_overlay(repo, revision, tree, self.protection_patterns(task["id"]), names)
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                return None, {"status": "launch_error", "reason": str(error)}
-            files = [[name, None if data is None else hashlib.sha256(data).hexdigest()]
-                     for name, data in overlay.items()]
-            key_parts = [revision, check, files]
-        key = hashlib.sha256(json.dumps(key_parts, sort_keys=True).encode("ascii")).hexdigest()
-        row = self.db.execute("SELECT attempt,outcome FROM base_checks WHERE cache_key=?", (key,)).fetchone()
-        if row is not None:
-            return row["attempt"], json.loads(row["outcome"])
-        directory = logs / f"{attempt}.{suffix}"
-        stdout, stderr, report = base_log_paths(logs, attempt, check.get("report"), suffix)
-        outcome = {"status": "launch_error", "reason": None}
-        try:
-            if tree is None:
-                tree = base_tree(repo, revision)
-            outside_repo(directory, repo)
-            directory.mkdir()
-            try:
-                known = materialize_base(repo, revision, directory, tree, overlay)
-                base_check = configured_command(check, directory / relative_cwd, report)
-                exit_code, status, reason = run_logged_check(base_check, stdout, stderr, report)
-                outcome = {"status": status, "reason": reason}
-                if status == "completed" and not reason:
-                    results, count = read_test_results(base_check, directory, (stdout, stderr), report, exit_code,
-                                                       include_message=not listing)
-                    if listing:
-                        outcome["results"] = test_inventory(results, count, junit=report is not None)
-                    else:
-                        outcome["results"] = junit_report.pack_cases(results) if report else results
-                        if report:
-                            outcome["files"] = known
-            finally:
-                remove_base(directory)
-        except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            outcome["reason"] = f"{outcome['reason']} {error}" if outcome["reason"] else str(error)
-        if outcome["status"] != "stop_unconfirmed":
-            with self.db:
-                self.db.execute("INSERT OR IGNORE INTO base_checks VALUES (?,?,?)",
-                                (key, attempt, json.dumps(outcome, ensure_ascii=False)))
-        return attempt, outcome
-
-    def check_base(self, attempt, task, check, logs, names):
-        source_attempt, outcome = self.base_results(attempt, task, check, logs, names)
-        problem = outcome["reason"]
-        if outcome["status"] != "completed" or problem:
-            return None, source_attempt, problem or outcome["status"], outcome["status"] == "stop_unconfirmed"
-        results = outcome["results"]
-        known_files = None
-        if check.get("report"):
-            results = junit_report.unpack_cases(results)
-            known_files = set(outcome["files"])
-        directory = logs / f"{source_attempt}.base"
-        relative_cwd = Path(check["cwd"]).relative_to(Path(task["repo"]))
-        lookup = test_lookup(results, {**check, "cwd": str(directory / relative_cwd)}, directory, known_files)
-        return lookup, source_attempt, None, False
-
     def execute(self, prepared):
         attempt, task, check, before, stdout, stderr, report = prepared
         task_id, repo = task["id"], Path(task["repo"])
@@ -285,33 +223,48 @@ class Acceptance:
         definitions = list(self.criteria(task_id))
         current_details = {}
         comparison = None
+        run_failures = []
+        test_proofs = {}
         policy = risk.effective(self.db, task, definitions) if status == "completed" else None
         local_checks = any(not pr_of(row) for row in definitions)
         high_paths = policy and policy["high_paths"]
+        low_criteria = risk.low_criteria(policy)
         if status == "completed" and local_checks:
             names = {row["test"] for row in definitions if row["test"]}
-            lookup, current, current_problem = current_test_results(check, repo, (stdout, stderr), report, exit_code)
+            lookup, current, current_problem, run_failures = current_test_results(
+                check, repo, (stdout, stderr), report, exit_code)
             current_details = {name: lookup(name) for name in names}
-            list_attempt, listed = self.base_results(attempt, task, check, stdout.parent)
+            list_attempt, listed = base_check.base_results(self, attempt, task, check, stdout.parent)
             if listed["status"] == "stop_unconfirmed":
                 status, reason = "stop_unconfirmed", listed["reason"]
             else:
                 base = listed.get("results")
                 base_problem = listed["reason"] or (listed["status"] if base is None else None)
                 comparison = test_comparison(current, current_problem, base, list_attempt, base_problem)
+                comparison["run_failures"] = run_failures
             if status == "completed" and any(
                 row["must_fail_on_base"] and row["test"] and current_details[row["test"]]["status"] == "ok"
                 for row in definitions
             ):
-                base_lookup, base_attempt, base_problem, stop_unconfirmed = self.check_base(
-                    attempt, task, check, stdout.parent, names)
+                base_lookup, base_attempt, base_problem, stop_unconfirmed = base_check.check_base(
+                    self, attempt, task, check, stdout.parent, names)
                 if stop_unconfirmed:
                     status, reason = "stop_unconfirmed", base_problem
-        if status == "completed" and (local_checks or high_paths):
+        if status == "completed" and low_criteria and not local_checks:
+            run_failures = saved_run_failures({"id": attempt, "status": status, "stdout": stdout,
+                                               "stderr": stderr, "exit_code": exit_code}, None, check, repo)
+        if status == "completed" and (local_checks or high_paths or low_criteria):
             try:
                 all_files, untracked, marked = worktree_paths(repo)
                 ignored = ignored_paths(repo)
                 protection = self.check_paths(task, definitions, ignored, untracked, marked)
+                if check.get("proof"):
+                    test_proofs = test_proof.inspect(repo, task["base"], check, definitions, protection[2],
+                        {row["id"]: set(self.protected_paths(row, *protection[1:])) for row in definitions},
+                        current_details)
+                    if test_proofs:
+                        all_files, untracked, marked = worktree_paths(repo)
+                        ignored = ignored_paths(repo)
                 after, _, _ = fingerprint_from_paths(repo, self.check_config(task), head_revision(repo), all_files, ignored)
             except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
                 after = None
@@ -330,6 +283,9 @@ class Acceptance:
                     self.db.execute("INSERT INTO test_comparisons VALUES (?,?)", (
                         attempt, json.dumps(comparison, ensure_ascii=False),
                     ))
+                run_failure = (risk.run_failure_message(exit_code, run_failures)
+                               if (exit_code != 0 or run_failures) and low_criteria
+                               and risk.low_paths(policy, protection[0]) else None)
                 for criterion in definitions:
                     test = criterion["test"]
                     if pr_of(criterion):
@@ -337,6 +293,8 @@ class Acceptance:
                         saved = stdout.with_name(f"{attempt}.pr-{criterion['id']}.json")
                         saved.write_text(raw, encoding="utf-8")
                         details["output"] = str(saved)
+                    elif criterion["pending_test"]:
+                        details, passed = {"reason": "Test not written yet"}, False
                     elif test is None:
                         details = {"exit_code": exit_code}
                         passed = exit_code == 0
@@ -350,6 +308,8 @@ class Acceptance:
                             if details["base"]["status"] == "ok":
                                 passed = False
                                 details["reason"] = BASE_PASSED
+                    if criterion["id"] in test_proofs:
+                        details = {**details, "proof": test_proofs[criterion["id"]]}
                     self.db.execute("INSERT INTO evidence VALUES (?,?,?,?,?)", (
                         attempt, criterion["id"], before, int(passed),
                         json.dumps(details, ensure_ascii=False),
@@ -359,6 +319,8 @@ class Acceptance:
                         passed, details, protected, {} if pr_of(criterion) else comparison or {})
                     if passed and policy:
                         reasons.update(risk.reasons(policy, criterion["id"], protection[0] if high_paths else ()))
+                    if run_failure:
+                        reasons["run_failures"] = run_failure
                     for category, detail in reasons.items():
                         self.db.execute("INSERT INTO review_reasons VALUES (?,?,?,?)",
                                         (attempt, criterion["id"], category, detail))
@@ -395,10 +357,9 @@ class Acceptance:
         hidden = marked - paths
         # Cards made by an older version stored only their own list: the defaults apply to them too.
         patterns = self.protection_patterns(task["id"])
-        guarded = {name for name in paths.union(hidden, ignored)
-                   if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)}
+        guarded = set(protected_names(paths.union(hidden, ignored), patterns))
         names = {row["test"] for row in definitions if row["test"]}
-        candidates = {name for name in (paths | hidden) - guarded if names and name.endswith(".py")}
+        candidates = {name for name in (paths | hidden) - guarded if names and can_contain_tests(name)}
         baselines = baseline_files(repo, base, hidden | candidates)
         files = sorted(paths | marked_changes(repo, hidden, baselines))
         guarded.intersection_update(set(files).union(ignored))
@@ -443,7 +404,9 @@ class Acceptance:
             state = "unchecked"
             reason = (latest["reason"] or latest["status"]) if latest else None
             changed_since = []
-            if proof is not None:
+            if row["pending_test"]:
+                reason = "Test not written yet"
+            elif proof is not None:
                 proof["details"] = json.loads(proof["details"])
                 if proof["fingerprint"] != current:
                     if proof["fingerprint"] not in changes_cache:
@@ -472,6 +435,8 @@ class Acceptance:
                     state, reason = "protected", comparison["reason"]
                 elif proof["passed"] and proof["details"].get("base", {}).get("status") == "unavailable":
                     state, reason = "protected", proof["details"]["base"]["reason"]
+                elif proof["passed"] and (reasons := test_proof.reasons(proof["details"])):
+                    state, reason = "protected", ". ".join(reasons.values())
                 elif proof["passed"] and protected:
                     state, reason = "protected", "Check files differ from the card base"
                 else:
@@ -481,7 +446,13 @@ class Acceptance:
             criteria.append({**dict(row), "state": state, "label_state": STATES[state],
                              "reason": reason, "evidence": proof, "protected_files": protected,
                              "changed_since": changed_since})
-        policy = risk.assess(risk.effective(self.db, task, definitions), files, criteria)
+        policy = risk.effective(self.db, task, definitions)
+        failures = (saved_run_failures(latest, comparison, check, repo)
+                    if latest and risk.low_criteria(policy) and risk.low_paths(policy, files) else [])
+        policy = risk.assess(policy, files, criteria, latest, failures)
+        review = collaboration.review_state(self.db, task_id, current)
+        if policy and policy["ready"] and review["waiting"]:
+            policy.update(ready=False, policy_blocker=review["message"])
         if policy:
             for criterion in criteria:
                 ident = criterion["id"]
@@ -511,8 +482,10 @@ class Acceptance:
         blocker = self.tree_blocker(task["repo"])
         runs = [dict(row) for row in self.db.execute("""
             SELECT r.id,r.executor,r.finished,r.status,r.reason,r.exe AS log,r.thread_id,r.usage,
+                   COALESCE(rr.role,'executor') AS role,
                    r.final_message,t.data AS turns,f.last_event,f.pid,s.data AS live
             FROM runs r LEFT JOIN run_turns t ON t.run=r.id
+            LEFT JOIN review_run_roles rr ON rr.run=r.id
             LEFT JOIN log_followers f ON f.run=r.id
             LEFT JOIN run_session_usage s ON s.run=r.id WHERE r.task=? ORDER BY r.id
         """, (task_id,))]
@@ -536,9 +509,15 @@ class Acceptance:
                     run["cost"] = (agent_usage.run_cost(task, run["executor"], measured)
                                    if len(live.get("by_model", [])) < 2 else None)
         limit = budget.evaluate(self.db, task)
+        if policy and (reasons := risk.run_policy_blockers(limit, runs)):
+            policy["check_policy_blocker"] = policy["policy_blocker"]
+            policy["policy_blockers"] = [*filter(None, [policy["policy_blocker"]]), *reasons]
+            policy.update(ready=False, policy_blocker=". ".join(policy["policy_blockers"]))
         return {"task": dict(task), "fingerprint": current, "check": check,
+                "publications": [dict(r) for r in self.db.execute(
+                    "SELECT * FROM publications WHERE task=? ORDER BY id", (task_id,))],
                 "attempts": attempts, "criteria": criteria, "decisions": decisions, "closed": closed,
-                "test_comparison": comparison,
+                "test_comparison": comparison, "collaboration": review,
                 "files": files, "tree_blocker": blocker, "tree_reviews": tree_reviews,
                 "runs": runs, "reported_charge": openrouter_usage.card_total(runs),
                 "usage": agent_usage.card_usage(self.db, dict(task)),
@@ -594,6 +573,8 @@ class Acceptance:
                 raise ValueError("The card has changed. Open the current results")
             policy = report.get("risk")
             if by_policy and not (policy and policy["ready"]):
+                if policy and policy["policy_blocker"]:
+                    raise ValueError(policy["policy_blocker"])
                 paths = ", ".join((policy or {}).get("outside_low_paths", []))
                 raise ValueError("Close rejected. The card is not ready to accept by low-risk policy"
                                  + (f": changed files outside low paths: {paths}" if paths else ""))
@@ -619,8 +600,13 @@ class Acceptance:
             self.db.executemany("INSERT INTO manual_reviews VALUES (?,?)",
                                 ((decision, criterion) for criterion in sorted(pending)))
             risk.record(self.db, decision, policy)
-            review_reasons.record_decision(self.db, decision, report["criteria"], report["test_comparison"])
-            return decision
+            accepted_with_failures = bool(not by_policy and policy and policy["policy_blocker"]
+                                          and (policy["run_failures"] or report["attempts"][-1]["exit_code"] != 0))
+            review_reasons.record_decision(self.db, decision, report["criteria"], report["test_comparison"],
+                                           accepted_with_failures=accepted_with_failures)
+        import github_delivery
+        github_delivery.publish(self, task_id)
+        return decision
 
     def summary(self, task_id, body_override=None, *, save=True, expected=None):
         with self.db:

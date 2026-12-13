@@ -1,6 +1,6 @@
 """Read the state of a GitHub pull request with the owner's `gh` and judge it.
 
-The panel only reads. It never creates, merges or reruns anything on GitHub.
+This module reads only. Optional delivery runs separately after owner acceptance.
 A PR criterion passes when the PR is merged and every CI check on it succeeded.
 """
 

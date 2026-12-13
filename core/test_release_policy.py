@@ -50,6 +50,100 @@ class ReleasePolicyTests(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return agent_log.attach(self.app, name, path, protocol)
 
+    def test_policy_refuses_failed_tests_outside_the_criteria(self):
+        self.create(risk={"default": "low", "low_paths": ["*.md"]},
+                    criteria=[{"id": "C1", "label": "Existing behavior",
+                               "test": "test_missing_value", "must_fail_on_base": False}])
+        (self.repo / "README.md").write_text("Changed docs\n", encoding="utf-8")
+        self.app.run("T")
+        report = self.app.status("T")
+        self.assertEqual(report["attempts"][-1]["exit_code"], 1)
+        self.assertEqual(report["criteria"][0]["state"], "confirmed")
+        self.assertFalse(report["risk"]["ready"])
+        self.assertEqual(report["risk"]["run_failures"], [
+            "tests.test_progress.ProgressLabelTests.test_zero_is_not_missing"
+        ])
+        result = self.cli("close", "T", "--who", "owner", "--by-policy")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"Not ready by policy: 1 test failed in the last run", result.stderr)
+        self.assertIn(b"test_zero_is_not_missing", result.stderr)
+        self.assertEqual(self.app.review_stats()["manual"]["run_failures"]["checks"], 1)
+        manual = self.cli("close", "T", "--who", "owner", "--basis", "Reviewed unrelated failure")
+        self.assertEqual(manual.returncode, 0, manual.stderr)
+        self.assertTrue(self.app.status("T")["closed"])
+        self.assertEqual(self.app.review_stats()["manual"]["run_failures"]["accepted_manually"], 1)
+
+    def test_exceeded_budget_and_incomplete_log_block_only_policy(self):
+        git(self.repo, "switch", "fix")
+        for card, budget_limit, usage, expected in (
+            ("budget", 5, {"input_tokens": 6, "output_tokens": 1}, "card budget exceeded"),
+            ("cut", 100, None, "incomplete agent log"),
+        ):
+            with self.subTest(card=card):
+                self.create(card, base="fix", budget={"tokens": budget_limit},
+                            risk={"default": "low", "low_paths": ["*.md"]})
+                self.app.run(card)
+                self.assertTrue(self.app.status(card)["risk"]["ready"])
+                path = self.root / (card + ".jsonl")
+                events = [{"type": "thread.started", "thread_id": card}, {"type": "turn.started"}]
+                if usage:
+                    events.append({"type": "turn.completed", "usage": usage})
+                path.write_text("".join(json.dumps(row) + "\n" for row in events), encoding="utf8")
+                agent_log.attach(self.app, card, path, "codex")
+                why = self.cli("why", card)
+                self.assertIn(expected.encode(), why.stdout)
+                result = self.cli("close", card, "--who", "Owner", "--by-policy")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(expected.encode(), result.stderr)
+                self.app.close(card, "Owner", "Reviewed the warning")
+                self.assertTrue(self.app.status(card)["closed"])
+
+    def test_junit_failures_and_errors_block_policy_even_with_exit_zero(self):
+        def configure(cases):
+            report = '<testsuite tests="4">' + cases + '</testsuite>'
+            write_report = "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(" + repr(report) + ")"
+            self.checks["checks"]["progress"].update(
+                report="junit", argv=["{python}", "-B", "-c", write_report, "{report}"])
+            self.save_config()
+
+        def case(name, outcome=""):
+            return f'<testcase classname="sample" name="{name}">{outcome}</testcase>'
+
+        clean = case("test_ok") + case("test_skip", "<skipped/>") + case("test_xfail", '<skipped type="pytest.xfail"/>')
+        configure(clean + case("test_other"))
+        git(self.repo, "switch", "fix")
+        self.create("SKIPS", base="fix", risk={"default": "low", "low_paths": ["*.md"]},
+                    criteria=[{"id": "C1", "label": "Existing behavior",
+                               "test": "test_ok", "must_fail_on_base": False}])
+        self.app.run("SKIPS")
+        self.assertTrue(self.app.status("SKIPS")["risk"]["ready"])
+        broken = (case("test_ok") + case("test_fail", "<failure/>") +
+                  case("test_error", "<error/>") + case("test_skip", "<skipped/>"))
+        configure(broken)
+        self.create("BROKEN", base="fix", risk={"default": "low", "low_paths": ["*.md"]},
+                    criteria=[{"id": "C1", "label": "Existing behavior",
+                               "test": "test_ok", "must_fail_on_base": False}])
+        self.app.run("BROKEN")
+        status = self.app.status("BROKEN")
+        self.assertEqual(status["attempts"][-1]["exit_code"], 0)
+        self.assertEqual(status["criteria"][0]["state"], "confirmed")
+        self.assertFalse(status["risk"]["ready"])
+        self.assertEqual(status["risk"]["run_failures"], ["sample.test_error", "sample.test_fail"])
+        self.assertEqual(self.app.review_stats()["manual"]["run_failures"]["checks"], 1)
+
+    def test_legacy_attempt_uses_saved_failure_names_without_rechecking(self):
+        self.create(risk={"default": "low", "low_paths": ["*.md"]},
+                    criteria=[{"id": "C1", "label": "Existing behavior",
+                               "test": "test_missing_value", "must_fail_on_base": False}])
+        attempt = self.app.run("T")
+        with self.app.db:
+            self.app.db.execute("UPDATE test_comparisons SET details=json_remove(details,'$.run_failures') WHERE attempt=?",
+                                (attempt,))
+        status = self.app.status("T")
+        self.assertFalse(status["risk"]["ready"])
+        self.assertIn("test_zero_is_not_missing", status["risk"]["policy_blocker"])
+        self.assertEqual(len(status["attempts"]), 1)
+
     def test_high_criterion_must_be_reviewed_even_when_confirmed(self):
         self.create(criteria=[{"id": "C1", "label": "Suite", "risk": "high"}])
         git(self.repo, "switch", "fix")
@@ -64,7 +158,8 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(self.app.review_stats()["manual"]["high_risk_criterion"]["accepted_manually"], 1)
 
     def test_high_paths_override_low_and_policy_includes_owner_snapshot(self):
-        self.create("LOW", risk={"default": "low", "low_paths": ["*.md"]},
+        git(self.repo, "switch", "fix")
+        self.create("LOW", base="fix", risk={"default": "low", "low_paths": ["*.md"]},
                     criteria=[{"id": "C1", "label": "Working baseline test",
                                "test": "test_missing_value", "must_fail_on_base": False}])
         readme = self.repo / "README.md"
@@ -168,6 +263,27 @@ class ReleasePolicyTests(unittest.TestCase):
         migrated = self.app.status("T")["budget"]
         self.assertEqual(migrated["amounts"], {"USD": "0.1", "EUR": "0.3"})
         self.assertEqual(migrated, expected)
+
+    def test_cost_exports_preserve_fractional_average_tokens(self):
+        for card in ("A", "B"):
+            self.create(card)
+        self.attach("A", "provider-api", {"provider": "Example", "response": {
+            "id": "large-odd-count", "model": "sample",
+            "usage": {"input_tokens": 159433, "output_tokens": 3}}})
+        with self.app.db:
+            self.app.db.executemany("""INSERT INTO decisions(task,who,basis,at,fingerprint)
+                                    VALUES (?,'owner','test','2026-12-12T12:00:00+00:00','sample')""",
+                                    [("A",), ("B",)])
+        flags = ("stats", "--by", "day", "--since", "2026-12-12", "--until", "2026-12-12")
+        raw = self.cli(*flags)
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        row = json.loads(raw.stdout)["rows"][0]
+        self.assertEqual(row["per_accepted_card"]["tokens"]["input_tokens"], "79716.5")
+        export = self.cli(*flags, "--format", "csv")
+        self.assertEqual(export.returncode, 0, export.stderr)
+        csv_row = next(csv.DictReader(io.StringIO(export.stdout.decode())))
+        self.assertEqual(csv_row["per_accepted_card_input_tokens"], "79716.5")
+        self.assertEqual(csv_row["accepted_input_tokens"], "159433")
 
     def test_cost_sql_groups_utc_and_csv_preserve_currencies(self):
         for card in ("A", "B", "C"):

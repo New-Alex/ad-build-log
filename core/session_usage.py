@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sys
 
 from usage_ledger import GENERATION
 
@@ -76,12 +77,26 @@ def rate_limits(value):
 
 
 def source_dir(name):
-    setting, default = ("CODEX_HOME", ".codex") if name == "codex" else ("CLAUDE_CONFIG_DIR", ".claude")
-    return Path(os.environ.get(setting) or Path.home() / default).expanduser().resolve()
+    home = Path.home()
+    if name == "cursor":
+        if sys.platform == "darwin":
+            root = home / "Library" / "Application Support"
+        elif os.name == "nt":
+            root = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+        else:
+            root = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+        return (root / "Cursor").expanduser().resolve()
+    settings = {"codex": ("CODEX_HOME", ".codex"), "claude": ("CLAUDE_CONFIG_DIR", ".claude"),
+                "gemini": ("GEMINI_CLI_HOME", ".gemini")}
+    setting, default = settings[name]
+    if name == "gemini":
+        home = Path(os.environ.get(setting) or home).expanduser()
+        return (home / default).resolve()
+    return Path(os.environ.get(setting) or home / default).expanduser().resolve()
 
 
 def find_session(name, ident):
-    if not isinstance(ident, str) or not ID.fullmatch(ident):
+    if name not in {"codex", "claude"} or not isinstance(ident, str) or not ID.fullmatch(ident):
         return None
     base = source_dir(name)
     candidates = ((base / "sessions").glob(f"*/*/*/rollout-*-{ident}.jsonl") if name == "codex"

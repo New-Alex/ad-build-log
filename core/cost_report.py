@@ -11,7 +11,7 @@ from review_reasons import date_bound, stats as review_stats
 from usage import estimate, read_prices
 from usage_ledger import FIELDS, counts, run_detail
 
-GROUPS = ("day", "week", "month", "model", "provider", "executor")
+GROUPS = ("day", "week", "month", "model", "provider", "executor", "role")
 TOKEN_FIELDS = tuple(FIELDS)
 
 
@@ -41,8 +41,8 @@ def group_date(day, grouping):
 
 
 def group_request(row, grouping, day):
-    if grouping == "executor":
-        return row["executor"]
+    if grouping in {"executor", "role"}:
+        return row[grouping]
     if grouping in {"model", "provider"}:
         return row[grouping] or "Not reported"
     return group_date(day, grouping) if day else "Not reported"
@@ -127,28 +127,32 @@ def request_rows(db, run):
                "can_estimate": paid_token_basis, "request": not detail}
 
 
-def report(db, grouping, since=None, until=None):
+def report(db, grouping, since=None, until=None, *, task_id=None, fingerprint=None):
     if grouping not in GROUPS:
-        raise ValueError("Group by day, week, month, model, provider or executor")
+        raise ValueError("Group by day, week, month, model, provider, executor or role")
     since, until = period(since, until)
     decisions = {row["task"]: utc_day(row["at"]) for row in db.execute(
         "SELECT d.task,d.at FROM decisions d JOIN (SELECT MAX(id) id FROM decisions GROUP BY task) latest USING(id)")}
-    accepted = {task: day for task, day in decisions.items() if in_period(day, since, until)}
+    accepted = {task: day for task, day in decisions.items() if (task_id is None or task == task_id) and in_period(day, since, until)}
     groups = defaultdict(Group)
     dates = grouping in {"day", "week", "month"}
     if dates:
         for task, day in accepted.items():
             groups[group_date(day, grouping)].cards.add(task)
     prices = {}
-    for run in db.execute("""SELECT r.*, t.config, s.data AS live FROM runs r JOIN tasks t ON t.id=r.task
+    for run in db.execute("""SELECT r.*, t.config, s.data AS live, COALESCE(rr.role,'executor') AS role
+                             FROM runs r JOIN tasks t ON t.id=r.task
+                             LEFT JOIN review_run_roles rr ON rr.run=r.id
                              LEFT JOIN run_session_usage s ON s.run=r.id
-                             WHERE r.status NOT IN ('running','duplicate') ORDER BY r.id"""):
+                             WHERE r.status NOT IN ('running','duplicate')
+                             AND (? IS NULL OR r.task=?) AND (? IS NULL OR rr.fingerprint=?)
+                             ORDER BY r.id""", (task_id, task_id, fingerprint, fingerprint)):
         task = run["task"]
         price_key = (run["config"], run["executor"])
         if price_key not in prices:
             prices[price_key] = read_prices(*price_key)[0]
         for data in request_rows(db, run):
-            row = {**data, "executor": run["executor"]}
+            row = {**data, "executor": run["executor"], "role": run["role"]}
             priced = prices[price_key]
             if task in accepted:
                 name = group_request(row, grouping, accepted[task])
@@ -173,12 +177,15 @@ def as_csv(result):
     output = StringIO(newline="")
     columns = ("group", "currency", "accepted_cards", "accepted_cost", "observed_cost",
                "unresolved_cost", "cost_per_accepted_card", "observed_requests", "not_reported",
-               *(prefix + "_" + field for prefix in ("accepted", "observed", "unresolved") for field in TOKEN_FIELDS))
+               *(prefix + "_" + field for prefix in ("accepted", "observed", "unresolved") for field in TOKEN_FIELDS),
+               *("per_accepted_card_" + field for field in TOKEN_FIELDS))
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(columns)
     for row in result["rows"]:
         accepted, observed, unresolved = (row[label] for label in ("accepted_usage", "observed_usage", "unresolved_usage"))
-        averages = (row["per_accepted_card"] or {}).get("amounts", {})
+        per_card = row["per_accepted_card"] or {}
+        averages = per_card.get("amounts", {})
+        average_tokens = per_card.get("tokens", {})
         currencies = sorted(set(accepted["amounts"]) | set(observed["amounts"]) | set(unresolved["amounts"])) or [""]
         name = row["group"]
         if name.startswith(("=", "+", "-", "@", "\t", "\r")):
@@ -187,5 +194,6 @@ def as_csv(result):
             writer.writerow((name, currency, row["accepted_cards"], accepted["amounts"].get(currency),
                              observed["amounts"].get(currency), unresolved["amounts"].get(currency),
                              averages.get(currency), observed["requests"], observed["not_reported"],
-                             *(item["tokens"][field] for item in (accepted, observed, unresolved) for field in TOKEN_FIELDS)))
+                             *(item["tokens"][field] for item in (accepted, observed, unresolved) for field in TOKEN_FIELDS),
+                             *(average_tokens.get(field) for field in TOKEN_FIELDS)))
     return output.getvalue()

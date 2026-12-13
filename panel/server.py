@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -23,21 +24,35 @@ import log_follow
 import openrouter_usage
 import budget
 import cost_report
+import card_guidance
+import setup_api
+import collaboration
+import panel_feed
+import review_variants
+import work_api
 
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/style.css": ("style.css", "text/css"),
+          "/workspace.css": ("workspace.css", "text/css"), "/workspace.js": ("workspace.js", "text/javascript")}
 INPUT_ERROR = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.CalledProcessError)
 MAX_LOG = 250_000
 MAX_REJECT_BODY = 1_000_000
 
 
 class Panel(ThreadingHTTPServer):
+    # Join active requests before releasing the database, including abandoned downloads.
+    daemon_threads = False
+    block_on_close = True
+
     def __init__(self, port, database, config):
         self.database = Path(database).resolve()
-        self.config = Path(config).resolve(strict=True)
+        self.config = Path(config).resolve() if config else None
         self.token = secrets.token_urlsafe(32)
         self.follow_shutdown = threading.Event()
+        self.stream_slots = threading.BoundedSemaphore(24)
+        self.check_lock = threading.Lock()
+        self.check_workers = set()
         with closing(Acceptance(self.database).db):
             pass
         super().__init__(("127.0.0.1", port), Request)
@@ -47,6 +62,10 @@ class Panel(ThreadingHTTPServer):
     def server_close(self):
         self.follow_shutdown.set()
         super().server_close()
+        with self.check_lock:
+            workers = tuple(self.check_workers)
+        for worker in workers:
+            worker.join()
 
     def start_follow(self, app, task, path, protocol, executor):
         run, owner = log_follow.start(app, task, path, protocol, executor)
@@ -68,14 +87,19 @@ class Panel(ThreadingHTTPServer):
                 log_follow.stop(app, task, run, str(error), owner=owner)
 
     def start_check(self, app, task):
-        prepared = app.prepare(task)
-        worker = threading.Thread(target=self.run_check, args=(prepared,), daemon=False)
-        try:
-            worker.start()
-        except RuntimeError as error:
-            self.fail_attempt(prepared[0], error)
-            raise
-        return prepared[0]
+        with self.check_lock:
+            if self.follow_shutdown.is_set():
+                raise ValueError("The panel is shutting down")
+            prepared = app.prepare(task)
+            worker = threading.Thread(target=self.run_check, args=(prepared,), daemon=False)
+            self.check_workers.add(worker)
+            try:
+                worker.start()
+            except RuntimeError as error:
+                self.check_workers.remove(worker)
+                self.fail_attempt(prepared[0], error)
+                raise
+            return prepared[0]
 
     def fail_attempt(self, attempt, error):
         with closing(Acceptance(self.database, initialize=False).db) as db, db:
@@ -91,6 +115,9 @@ class Panel(ThreadingHTTPServer):
                 app.execute(prepared)
         except Exception as error:
             self.fail_attempt(prepared[0], error)
+        finally:
+            with self.check_lock:
+                self.check_workers.discard(threading.current_thread())
 
 
 def read_tail(filename):
@@ -108,6 +135,10 @@ def read_tail(filename):
 
 class Request(BaseHTTPRequestHandler):
     server_version = "AD-Build-Log"
+
+    def setup(self):
+        self.request.settimeout(10)
+        super().setup()
 
     def send_body(self, status, data, content_type="application/json"):
         if content_type == "application/json":
@@ -180,6 +211,9 @@ class Request(BaseHTTPRequestHandler):
                 self.send_body(200, {"token": self.server.token})
                 return
             queries = {key: values[0] for key, values in parse_qs(url.query).items()}
+            if not modifying and url.path == "/api/events":
+                self.event_stream(queries)
+                return
             app = Acceptance(self.server.database, initialize=False, readonly=not modifying)
             with closing(app.db):
                 data = self.write_api(app, url.path) if modifying else self.read_api(app, url.path, queries)
@@ -187,10 +221,62 @@ class Request(BaseHTTPRequestHandler):
                 self.send_body(200, data.encode("utf-8"), "text/csv")
             else:
                 self.send_body(200 if data is not None else 404, data if data is not None else {"error": "Route not found"})
+        except ConnectionError:
+            # Navigating away can close an in-flight file or card response.
+            self.close_connection = True
         except INPUT_ERROR as error:
             self.reject(400, str(error), modifying)
 
+    def event_stream(self, query):
+        task = query["task"]
+        after = max(0, int(self.headers.get("Last-Event-ID", query.get("after", "0"))))
+        if not self.server.stream_slots.acquire(blocking=False):
+            self.send_body(503, {"error": "Too many event streams"})
+            return
+        try:
+            with closing(Acceptance(self.server.database, initialize=False, readonly=True).db) as db:
+                if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task,)).fetchone():
+                    self.send_body(404, {"error": "Card not found"})
+                    return
+                self.close_connection = True
+                self.connection.settimeout(5)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"retry: 700\n: connected\n\n")
+                self.wfile.flush()
+                heartbeat = monotonic() + 8
+                deadline = monotonic() + 55
+                while not self.server.follow_shutdown.is_set() and monotonic() < deadline:
+                    events = panel_feed.since(db, task, after)
+                    for event in events:
+                        after = event["seq"]
+                        data = json.dumps(event, separators=(",", ":"))
+                        self.wfile.write(f"id: {after}\nevent: change\ndata: {data}\n\n".encode("utf-8"))
+                    if events or monotonic() >= heartbeat:
+                        self.wfile.write(b": heartbeat\n\n")
+                        self.wfile.flush()
+                        heartbeat = monotonic() + 8
+                    if len(events) < 250:
+                        self.server.follow_shutdown.wait(0.035)
+        except (OSError, sqlite3.Error):
+            self.close_connection = True
+        finally:
+            self.server.stream_slots.release()
+
     def read_api(self, app, path, query):
+        if path == "/api/adapter":
+            import orchestrators
+            return orchestrators.status(app)
+        if path == "/api/certificate":
+            import certificate
+            return {"html": certificate.render(certificate.export(app, query["task"]), "html")}
+        if path.startswith("/api/work/"):
+            return work_api.read(app, path.removeprefix("/api/work/"), query)
         if path == "/api/tasks":
             tasks = []
             for row in app.db.execute("SELECT * FROM tasks ORDER BY rowid"):
@@ -207,6 +293,7 @@ class Request(BaseHTTPRequestHandler):
             return app.review_stats(query.get("since"), query.get("until"))
         if path == "/api/task":
             report = app.status(query["task"])
+            report["guidance"] = card_guidance.explain(report)
             report["summaries"] = [dict(row) for row in app.db.execute(
                 "SELECT id,at,body FROM summaries WHERE task=? ORDER BY id DESC", (query["task"],)
             )]
@@ -235,10 +322,9 @@ class Request(BaseHTTPRequestHandler):
             task = app.task(query["task"])
             repo = Path(task["repo"])
             filename = query["file"]
-            status = app.status(task["id"])
             selected = path_in_repo(repo, filename)
             tracked = git_paths(git(repo, "ls-files", "-co", "--exclude-standard", "-z", "--", filename))
-            if filename not in tracked and filename not in status["files"]:
+            if filename not in tracked and filename not in app.status(task["id"])["files"]:
                 raise ValueError("The file is not part of the card")
             diff = diff_for_path(repo, task["base"], filename)
             content = ""
@@ -259,6 +345,27 @@ class Request(BaseHTTPRequestHandler):
         data = json.loads(body, parse_float=Decimal)
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
+        if path == "/api/adapter":
+            import orchestrators
+            if data["action"] == "confirm":
+                orchestrators.confirm(app, data["token"])
+            elif data["action"] == "disable":
+                orchestrators.disable(app)
+            elif data["action"] == "poll":
+                orchestrators.poll(app)
+            else:
+                raise ValueError("Unknown adapter action")
+            return orchestrators.status(app)
+        if path == "/api/project-inspect":
+            return setup_api.inspect(data)
+        if path == "/api/project-save":
+            return setup_api.save(app, data)
+        if path == "/api/guided-card":
+            return setup_api.create(app, data)
+        if path == "/api/link-test":
+            return setup_api.link(app, data)
+        if path == "/api/work/variant":
+            return review_variants.capture(app, data["task"], data["label"], data["fingerprint"])
         if path == "/api/receipts":
             app.task(data["task"])
             return openrouter_usage.attach(app.db, data["task"], data["path"])
@@ -266,6 +373,8 @@ class Request(BaseHTTPRequestHandler):
             brief = data["brief"]
             if not isinstance(brief, dict):
                 raise ValueError("A JSON brief is required")
+            if self.server.config is None:
+                raise ValueError("Start the panel with --config to use a manual JSON brief")
             brief = {**brief, "config": str(self.server.config)}
             return {"id": app.create(brief, self.server.config.parent)}
         if path == "/api/check":
@@ -291,19 +400,29 @@ class Request(BaseHTTPRequestHandler):
             executor = data.get("executor") or None
             if executor is not None and (not isinstance(executor, str) or len(executor) > 100):
                 raise ValueError("executor: a short name")
+            declared_role = collaboration.role(data.get("role", "executor"))
+            task = data["task"]
+            fingerprint = app.status(task)["fingerprint"]
             action = self.server.start_follow if path == "/api/follow-log" else agent_log.attach
-            return {"run": action(app, data["task"], data["path"], data["protocol"], executor)}
+            run = action(app, task, data["path"], data["protocol"], executor)
+            with app.db:
+                collaboration.assign_run(app.db, task, run, fingerprint, declared_role)
+            return {"run": run}
         return None
 
 
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="AD Build Log local task panel")
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--open", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     with Panel(args.port, args.db, args.config) as server:
         print(server.origin, flush=True)
+        if args.open:
+            import webbrowser
+            webbrowser.open(server.origin)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

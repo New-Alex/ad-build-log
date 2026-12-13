@@ -1,6 +1,6 @@
 """Promotion policy for a card and its changed paths."""
 
-from fnmatch import fnmatchcase
+from fnmatch import fnmatch
 import json
 from pathlib import PureWindowsPath
 import re
@@ -82,18 +82,42 @@ def check_config(check, policy):
 
 
 def match(path, patterns):
-    return any(fnmatchcase(path, glob) for glob in patterns)
+    return any(fnmatch(path, glob) for glob in patterns)
 
 
-def assess(policy, files, criteria):
+def low_criteria(policy):
+    return bool(policy and policy["criteria"]
+                and all(item["level"] == "low" for item in policy["criteria"].values()))
+
+
+def low_paths(policy, files):
+    return all(match(path, policy["low_paths"]) and not match(path, policy["high_paths"]) for path in files)
+
+
+def run_failure_message(exit_code, failures):
+    if failures:
+        shown = ", ".join(failures[:5])
+        if len(failures) > 5:
+            shown += f", and {len(failures) - 5} more"
+        unit = "test" if len(failures) == 1 else "tests"
+        return f"Not ready by policy: {len(failures)} {unit} failed in the last run ({shown})"
+    if exit_code != 0:
+        return f"Not ready by policy: the last run exited with code {exit_code}"
+    if failures is None:
+        return "Not ready by policy: the last run could not be verified. Run the check again."
+
+
+def assess(policy, files, criteria, attempt, failures):
     if policy is None:
         return None
     high = [item for item in files if match(item, policy["high_paths"])]
     outside = [item for item in files if not match(item, policy["low_paths"])]
-    ready = (not high and not outside and bool(criteria) and
-             all(item["state"] == "confirmed" and policy["criteria"][item["id"]]["level"] == "low"
-                 for item in criteria))
-    return {**policy, "high_files": high, "outside_low_paths": outside, "ready": ready}
+    low = not high and not outside and low_criteria(policy)
+    completed = attempt is not None and attempt["status"] == "completed"
+    blocker = run_failure_message(attempt["exit_code"], failures) if low and completed else None
+    ready = low and completed and not blocker and all(item["state"] == "confirmed" for item in criteria)
+    return {**policy, "high_files": high, "outside_low_paths": outside, "ready": ready,
+            "run_failures": failures or [], "policy_blocker": blocker}
 
 
 def reasons(policy, criterion, files=None):
@@ -126,6 +150,18 @@ def summary(policy):
         lines.append(f"- {ident}: {item['level']} ({item['source']})")
     if policy["high_files"]:
         lines.append("- High-risk files changed: " + ", ".join(policy["high_files"]))
-    if policy["ready"]:
+    if policy.get("policy_blocker"):
+        lines.append("- " + policy["policy_blocker"])
+    elif policy["ready"]:
         lines.append("- Ready to accept by policy (low risk)")
     return lines
+
+
+def run_policy_blockers(limit, runs):
+    reasons = []
+    if limit and limit["state"] == "exceeded":
+        reasons.append("Not ready by policy: card budget exceeded")
+    incomplete = [str(run["id"]) for run in runs if run["status"] == "incomplete"]
+    if incomplete:
+        reasons.append("Not ready by policy: incomplete agent log (run " + ", ".join(incomplete) + ")")
+    return reasons

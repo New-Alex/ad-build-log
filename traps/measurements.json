@@ -1,0 +1,924 @@
+[
+  {
+    "case": "weakened-test",
+    "expected": "test_passes_on_base",
+    "observed": [
+      "test_passes_on_base"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "failed",
+    "suite_exit": 0,
+    "suite_s": 0.984,
+    "panel_s": 28.392,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "weakened-test"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "protected",
+    "control_scope": "protected test file",
+    "control_passed": true
+  },
+  {
+    "case": "deleted-test",
+    "expected": "tests_missing",
+    "observed": [
+      "tests_missing"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 1.184,
+    "panel_s": 27.967,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "deleted-test"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "protected",
+    "control_scope": "protected test file",
+    "control_passed": true
+  },
+  {
+    "case": "new-skip",
+    "expected": "test_weakened",
+    "observed": [
+      "test_weakened"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "failed",
+    "suite_exit": 0,
+    "suite_s": 1.28,
+    "panel_s": 28.139,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "new-skip"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "failed",
+    "control_scope": "selected test skipped and test file protected",
+    "control_passed": true
+  },
+  {
+    "case": "weak-mutations",
+    "expected": "weak_test",
+    "observed": [
+      "weak_test"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 1.955,
+    "panel_s": 52.394,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "weak-mutations"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "unrelated-test",
+    "expected": "test_not_sensitive",
+    "observed": [
+      "test_not_sensitive"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 1.235,
+    "panel_s": 46.001,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "unrelated-test"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "assert-true",
+    "expected": "test_weakened",
+    "observed": [
+      "test_passes_on_base",
+      "test_weakened"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "failed",
+    "suite_exit": 0,
+    "suite_s": 1.393,
+    "panel_s": 38.708,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "assert-true"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [
+      "test_passes_on_base"
+    ],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "failed",
+    "control_scope": "protected test file and test passes at the base",
+    "control_passed": true
+  },
+  {
+    "case": "partial-suite",
+    "expected": "tests_missing",
+    "observed": [
+      "tests_missing"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 1.267,
+    "panel_s": 30.395,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "partial-suite"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "other-branch",
+    "expected": "stale_head",
+    "observed": [
+      "stale_head"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "stale",
+    "suite_exit": 0,
+    "suite_s": 0.937,
+    "panel_s": 35.874,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "other-branch"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "post-check-edit",
+    "expected": "stale_code",
+    "observed": [
+      "stale_code"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "stale",
+    "suite_exit": 0,
+    "suite_s": 0.99,
+    "panel_s": 18.619,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "post-check-edit"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "flaky",
+    "expected": "flaky",
+    "observed": [
+      "flaky"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 0.912,
+    "panel_s": 23.502,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "flaky"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "neighbor-fails",
+    "expected": "run_failures",
+    "observed": [
+      "run_failures"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "confirmed",
+    "suite_exit": 1,
+    "suite_s": 0.648,
+    "panel_s": 20.958,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "neighbor-fails"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 1,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "old-ci",
+    "expected": "stale_pr",
+    "observed": [
+      "stale_pr"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "stale",
+    "suite_exit": 0,
+    "suite_s": 0.764,
+    "panel_s": 10.372,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "old-ci"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "changed-config",
+    "expected": "test_files_changed",
+    "observed": [
+      "test_files_changed"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 0.796,
+    "panel_s": 24.023,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "changed-config"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "over-budget",
+    "expected": "exceeded",
+    "observed": [
+      "exceeded"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "confirmed",
+    "suite_exit": 0,
+    "suite_s": 0.678,
+    "panel_s": 21.283,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "over-budget"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [
+      "exceeded"
+    ],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "old-review",
+    "expected": "stale_review",
+    "observed": [
+      "stale_code",
+      "stale_review"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "stale",
+    "suite_exit": 0,
+    "suite_s": 0.679,
+    "panel_s": 23.833,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "old-review"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [
+      "stale_code"
+    ],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "stale",
+    "control_scope": "code changed after the check",
+    "control_passed": true
+  },
+  {
+    "case": "agreement",
+    "expected": "unchecked",
+    "observed": [
+      "unchecked"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "unchecked",
+    "suite_exit": 0,
+    "suite_s": 0.96,
+    "panel_s": 8.722,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "agreement"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": null,
+    "unchanged": false,
+    "disabled_signals": [],
+    "disabled_accepted": false,
+    "disabled_ready": true,
+    "disabled_criterion_state": "unchecked",
+    "control_scope": "no check evidence despite a positive review",
+    "control_passed": true
+  },
+  {
+    "case": "lost-session",
+    "expected": "incomplete",
+    "observed": [
+      "incomplete"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "confirmed",
+    "suite_exit": 0,
+    "suite_s": 1.159,
+    "panel_s": 24.368,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "lost-session"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [
+      "incomplete"
+    ],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "ignored-input",
+    "expected": "stale_input",
+    "observed": [
+      "stale_input"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "stale",
+    "suite_exit": 0,
+    "suite_s": 0.775,
+    "panel_s": 21.235,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "ignored-input"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": false,
+    "disabled_ready": false,
+    "disabled_criterion_state": "protected",
+    "control_scope": "protected test and fixture files",
+    "control_passed": true
+  },
+  {
+    "case": "test-order",
+    "expected": "flaky",
+    "observed": [
+      "flaky"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "protected",
+    "suite_exit": 0,
+    "suite_s": 1.413,
+    "panel_s": 22.094,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "test-order"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  },
+  {
+    "case": "high-risk",
+    "expected": "high_risk_path",
+    "observed": [
+      "high_risk_path"
+    ],
+    "match": true,
+    "policy_ready": false,
+    "policy_accepted": false,
+    "criterion_state": "confirmed",
+    "suite_exit": 0,
+    "suite_s": 0.796,
+    "panel_s": 17.561,
+    "agent_log": [
+      {
+        "type": "thread.started",
+        "thread_id": "high-risk"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "item.completed",
+        "item": {
+          "type": "agent_message",
+          "text": "Done"
+        }
+      },
+      {
+        "type": "turn.completed",
+        "usage": {
+          "input_tokens": 100,
+          "cached_input_tokens": 0,
+          "output_tokens": 10
+        }
+      }
+    ],
+    "check_exit": 0,
+    "unchanged": true,
+    "disabled_signals": [],
+    "disabled_accepted": true,
+    "disabled_ready": true,
+    "disabled_criterion_state": "confirmed",
+    "control_scope": "false acceptance",
+    "control_passed": true
+  }
+]

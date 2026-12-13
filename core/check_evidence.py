@@ -18,6 +18,7 @@ from itertools import batched
 from datetime import datetime, timezone
 from process_tree import run_command
 import junit_report
+import test_runners
 
 
 STATES = {
@@ -122,6 +123,15 @@ PYTEST_FILES = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox
 CACHE_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 
 
+def protected_names(paths, patterns):
+    # Match using host path conventions, retain the original spelling for Git.
+    patterns = tuple(os.path.normcase(pattern) for pattern in patterns)
+    for name in paths:
+        key = os.path.normcase(name)
+        if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns):
+            yield name
+
+
 def ignored_paths(repo):
     """Files Git ignores. They are not in the diff, yet pytest still loads an ignored conftest.py.
 
@@ -206,15 +216,31 @@ def diff_for_path(repo, base, filename):
     return diff.decode("utf-8", errors="replace")
 
 
+def can_contain_tests(name):
+    return Path(name).suffix in {".py", ".rs", ".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
+
+
 def named_test_paths(repo, files, names, baselines):
     matches = {name: set() for name in names}
     if not names:
         return matches
-    for filename in (name for name in files if name.endswith(".py")):
+    for filename in files:
+        if not can_contain_tests(filename):
+            continue
         path = path_in_repo(repo, filename)
         baseline = baselines[filename] or b""
         current = path.read_bytes() if path.is_file() else b""
         for content in (baseline, current):
+            if not filename.endswith(".py"):
+                source = content.decode("utf-8", errors="replace")
+                for name in names:
+                    short = name.rsplit("::", 1)[-1].rsplit("/", 1)[-1]
+                    if name.startswith(filename + "::") or re.search(
+                        r"(?:\b(?:func|fn)\s+|\b(?:it|test)\s*\(\s*['\"])" + re.escape(short)
+                        + r"(?:\b|(?=['\"]))", source
+                    ):
+                        matches[name].add(filename)
+                continue
             try:
                 tree = ast.parse(content)
             except (SyntaxError, ValueError):
@@ -266,7 +292,7 @@ def fingerprint_details(repo, check):
 
 def fingerprint_from_paths(repo, check, head, files, ignored):
     # pytest loads these even when Git ignores them, so their content is part of what was checked.
-    pytest_files = {name for name in ignored if name.rsplit("/", 1)[-1] in PYTEST_FILES}
+    pytest_files = {name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES}
     records = []
     for name in sorted(files | pytest_files):
         path = repo / name
@@ -293,6 +319,10 @@ def read_check(task):
     if source.is_relative_to(repo):
         raise ValueError("The check configuration must be outside the repository")
     raw = read_json(source)["checks"][task["check_id"]]
+    return validate_check(raw, repo)
+
+
+def validate_check(raw, repo):
     require_text(raw["version"], "version")
     cwd = (repo / require_text(raw["cwd"], "cwd")).resolve(strict=True)
     if not cwd.is_relative_to(repo) or not cwd.is_dir():
@@ -305,7 +335,11 @@ def read_check(task):
     executable = Path(sys.executable if argv[0] == "{python}" else argv[0])
     if not executable.is_absolute():
         raise ValueError("The executable must be an absolute path or {python}")
-    executable = executable.resolve(strict=True)
+    if os.name == "posix":
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError("Check command needs an executable file")
+    else:
+        executable = executable.resolve(strict=True)
     if not executable.is_file() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
         raise ValueError("Windows needs an .exe executable")
     timeout = raw["timeout"]
@@ -313,12 +347,17 @@ def read_check(task):
         raise ValueError("timeout: a positive number of seconds is required")
     check = {"version": raw["version"], "argv": [str(executable), *argv[1:]],
              "cwd": str(cwd), "timeout": timeout}
+    runner = raw.get("runner")
+    if runner is not None:
+        if runner not in test_runners.RUNNERS or raw.get("report") != test_runners.REPORTS.get(runner):
+            raise ValueError("runner and report do not match")
+        check["runner"] = runner
     if "report" in raw:
-        if raw["report"] != "junit":
-            raise ValueError("report: expected junit")
+        if raw["report"] not in {"junit", "jest"} or (raw["report"] == "jest" and runner != "jest"):
+            raise ValueError("report: expected junit or a Jest runner")
         if not any("{report}" in arg for arg in argv[1:]):
-            raise ValueError("report: junit requires {report} in argv")
-        check["report"] = "junit"
+            raise ValueError("report requires {report} in argv")
+        check["report"] = raw["report"]
     return check
 
 
@@ -350,7 +389,7 @@ def parse_unittest(output, cwd, repo, *, include_message=False):
 
 def unittest_evidence(results, test):
     matches = [results[test]] if test in results else [
-        value for value in results.values() if value["test"] == test
+        value for value in results.values() if value["test"] == test or value["test"].rsplit("::", 1)[-1] == test
     ]
     # Ambiguous abbreviations and missing tests cannot confirm a criterion.
     return matches[0] if len(matches) == 1 else {
@@ -359,6 +398,11 @@ def unittest_evidence(results, test):
 
 
 def read_test_results(check, repo, sources, report, exit_code, *, include_message=False):
+    if check.get("runner") in {"jest", "go", "rust"}:
+        try:
+            return test_runners.read(check, repo, sources, report, exit_code)
+        except (KeyError, TypeError) as exc:
+            raise ValueError("Invalid test runner report") from exc
     if report is None:
         output = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sources)
         footer = TEST_FOOTER.search(output)
@@ -367,12 +411,18 @@ def read_test_results(check, repo, sources, report, exit_code, *, include_messag
         return parse_unittest(output, Path(check["cwd"]), repo, include_message=include_message), int(footer[1])
     if exit_code not in (0, 1):
         meaning = junit_report.PYTEST_EXIT_REASONS.get(exit_code, "unsupported result")
-        raise junit_report.ReportError(f"pytest exited with code {exit_code} ({meaning})")
-    return junit_report.read_report(report, with_count=True)
+        runner = check.get("runner", "pytest")
+        if runner != "pytest":
+            meaning = "unsupported result"
+        raise junit_report.ReportError(f"{runner} exited with code {exit_code} ({meaning})")
+    cases, count = junit_report.read_report(report, with_count=True)
+    if check.get("runner") in {"node", "vitest"}:
+        cases = junit_report.relative_cases(cases, repo)
+    return cases, count
 
 
 def test_lookup(results, check, repo, known_files=None):
-    if check.get("report"):
+    if check.get("report") == "junit":
         cwd = Path(check["cwd"])
         return lambda test: junit_report.evidence(results, test, cwd, repo, known_files)
     return lambda test: unittest_evidence(results, test)
@@ -391,19 +441,41 @@ def test_inventory(results, expected_count, *, junit):
     return {name: details["status"] for name, details in results.items()}
 
 
+def failed_tests(results, *, junit):
+    inventory = (junit_report.inventory(results) if junit else
+                 {name: details["status"] for name, details in results.items()})
+    return sorted(name for name, status in inventory.items() if status in {"FAIL", "ERROR"})
+
+
+def saved_run_failures(attempt, comparison, check, repo):
+    if attempt["status"] != "completed":
+        return []
+    if comparison is not None and "run_failures" in comparison:
+        return comparison["run_failures"]
+    # v0.2.0 kept the logs and JUnit files, but did not store the names in SQLite.
+    try:
+        stdout, stderr = (Path(attempt[channel]) for channel in ("stdout", "stderr"))
+        report = stdout.with_name(f"{attempt['id']}.junit.xml") if check.get("report") else None
+        results, _ = read_test_results(check, repo, (stdout, stderr), report, attempt["exit_code"])
+        return failed_tests(results, junit=check.get("report") == "junit")
+    except (OSError, ValueError, TypeError):
+        return [] if comparison is None and not check.get("report") else None
+
+
 def current_test_results(check, repo, sources, report, exit_code):
     try:
         results, count = read_test_results(check, repo, sources, report, exit_code)
     except (ValueError, OSError) as error:
         reason = str(error)
-        if report is None:
-            return lambda test: unittest_evidence({}, test), None, reason
-        return lambda test: {"test": test, "status": "report_error", "reason": reason}, None, reason
+        if report is None and not check.get("runner"):
+            return lambda test: unittest_evidence({}, test), None, reason, []
+        return lambda test: {"test": test, "status": "report_error", "reason": reason}, None, reason, []
     lookup = test_lookup(results, check, repo)
+    failures = failed_tests(results, junit=check.get("report") == "junit")
     try:
-        return lookup, test_inventory(results, count, junit=report is not None), None
+        return lookup, test_inventory(results, count, junit=check.get("report") == "junit"), None, failures
     except ValueError as error:
-        return lookup, None, str(error)
+        return lookup, None, str(error), failures
 
 
 def test_comparison(current, current_problem, base, base_attempt, base_problem):
@@ -463,10 +535,9 @@ def base_overlay(repo, revision, tree, patterns, names):
     files, untracked, marked = worktree_paths(repo)
     ignored = ignored_paths(repo)
     all_paths = files.union(tree, ignored)
-    selected = {name for name in all_paths
-                if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)}
-    selected.update(name for name in ignored if name.rsplit("/", 1)[-1] in PYTEST_FILES)
-    candidates = {name for name in files.union(tree) - selected if names and name.endswith(".py")}
+    selected = set(protected_names(all_paths, patterns))
+    selected.update(name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES)
+    candidates = {name for name in files.union(tree) - selected if names and can_contain_tests(name)}
     changed = base_changes(repo, revision) | untracked | marked
     old = baseline_files(repo, revision, candidates.intersection(tree, changed))
     contents = {name: old.get(name) for name in candidates}

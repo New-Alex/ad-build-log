@@ -68,7 +68,7 @@ class SessionFollowerTests(unittest.TestCase):
         rollout.parent.mkdir(parents=True)
         rollout.write_bytes(records(self.meta, codex("task_started", PAST, turn_id="earlier"),
                                     token(1000, 20, PAST), codex("task_complete", PAST, turn_id="earlier")))
-        with patch.dict(os.environ, {"CODEX_HOME": str(root)}):
+        with patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(root)}):
             follow = self.start("codex")
             self.append({"type": "thread.started", "thread_id": IDENT}, {"type": "turn.started"})
             follow.step()
@@ -158,7 +158,7 @@ class SessionFollowerTests(unittest.TestCase):
         rollout.write_bytes(records(self.meta, codex("task_started", PAST, turn_id="old"), token(100, 30, PAST),
                                     codex("task_complete", PAST, turn_id="old"),
                                     codex("task_started", turn_id="ongoing"), token(125, 35)))
-        with patch.dict(os.environ, {"CODEX_HOME": str(root)}):
+        with patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(root)}):
             follow = self.start("codex")
             follow.step()
             self.assertEqual(self.live(follow)["usage"]["input_tokens"], 25)

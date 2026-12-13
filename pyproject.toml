@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ad-build-log"
 dynamic = ["version"]
-description = "Local acceptance panel for work done by coding agents on Windows: criteria checked by tests, agent logs, history and handoff summaries"
+description = "Local acceptance panel for work done by coding agents: criteria checked by tests, agent logs, history and handoff summaries"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
@@ -14,6 +14,8 @@ authors = [{ name = "Alexander Domnichev" }]
 dependencies = []
 classifiers = [
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Environment :: Web Environment",
 ]
@@ -25,15 +27,17 @@ Homepage = "https://github.com/New-Alex/ad-build-log"
 ad-build-log = "ad_build_log.cli:main"
 
 [tool.setuptools]
-packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.core.adapters", "ad_build_log.panel", "ad_build_log.example"]
+packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.core.adapters", "ad_build_log.core.orchestrators", "ad_build_log.traps", "ad_build_log.panel", "ad_build_log.example"]
 
 [tool.setuptools.package-dir]
+"ad_build_log.traps" = "traps"
 "ad_build_log.core" = "core"
 "ad_build_log.panel" = "panel"
 "ad_build_log.example" = "example"
 
 [tool.setuptools.package-data]
-"ad_build_log.panel" = ["index.html", "app.js", "style.css"]
+"ad_build_log.traps" = ["*.md", "*.json"]
+"ad_build_log.panel" = ["index.html", "app.js", "style.css", "workspace.js", "workspace.css"]
 "ad_build_log.example" = ["README.md", "tests/*.py"]
 
 [tool.setuptools.dynamic]

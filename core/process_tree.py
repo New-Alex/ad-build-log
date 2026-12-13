@@ -1,10 +1,15 @@
-"""Run the trusted validator inside a private Windows Job Object."""
+"""Run a trusted check inside a Windows job or a dedicated POSIX process group."""
 
 import ctypes
 from ctypes import wintypes as w
 import os
+from pathlib import Path
+import signal
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 
@@ -12,6 +17,17 @@ EXIT_GRACE = 1.0
 
 
 def process_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # An orphan may be dead but not yet reaped by the host's init process.
+        return _live_members(pid=pid) is not False
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
     api.OpenProcess.restype = w.HANDLE
@@ -120,17 +136,116 @@ class WindowsJob:
         self.api.CloseHandle(self.handle)
 
 
-def run_command(check, stdout, stderr):
+def _live_members(*, group=None, pid=None):
+    """Treat unknown state as live. ps works on Darwin and Linux, including containers."""
+    try:
+        rows = subprocess.check_output(
+            ["/bin/ps", "-A", "-o", "pid=,pgid=,stat="], timeout=2, stderr=subprocess.DEVNULL,
+        ).splitlines()
+        if not rows:
+            return True
+        for row in rows:
+            proc, pgid, state = row.split()
+            if (int(proc) == pid or int(pgid) == group) and not state.startswith(b"Z"):
+                return True
+        return False
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _empty(process, timeout):
+    end = time.monotonic() + timeout
+    while True:
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return _live_members(group=process.pid) is False
+        if time.monotonic() >= end:
+            return _live_members(group=process.pid) is False
+        time.sleep(0.02)
+
+
+def _stop_group(process):
+    try:
+        for sig, timeout in ((signal.SIGTERM, 5), (signal.SIGKILL, 3)):
+            os.killpg(process.pid, sig)
+            if _empty(process, timeout):
+                return True
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return _live_members(group=process.pid) is False
+    except OSError:
+        if process.poll() is None:
+            process.kill()
+    return False
+
+
+def _run_posix(check, stdout, stderr, env):
     timeout = check["timeout"]
+    with subprocess.Popen(
+        check["argv"], cwd=check["cwd"], stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+        start_new_session=True, shell=False, env=env,
+    ) as process:
+        try:
+            result = process.wait(timeout=timeout)
+            if _empty(process, EXIT_GRACE):
+                return result, "completed", None, None
+            status, reason = "lingering", "The command left child processes."
+        except subprocess.TimeoutExpired:
+            result, status, reason = None, "timeout", f"Timed out after {timeout} s."
+        except BaseException:
+            _stop_group(process)
+            raise
+        stopped = _stop_group(process)
+        message = "Process group stop confirmed" if stopped else "Tree stop not confirmed"
+        return result, status, f"{reason} {message}", stopped
+
+
+_ports = set()
+_port_lock = threading.Lock()
+
+
+def _port():
+    with _port_lock:
+        for _ in range(32):
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                if port not in _ports:
+                    _ports.add(port)
+                    return port
+    raise OSError("No free local port for this check")
+
+
+def run_command(check, stdout, stderr):
+    with tempfile.TemporaryDirectory(prefix="adbl-check-") as folder:
+        port = _port()
+        try:
+            env = dict(os.environ, TMP=folder, TMPDIR=folder, TEMP=folder, ADBL_PORT=str(port),
+                       PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            return _run(check, stdout, stderr, env)
+        finally:
+            with _port_lock:
+                _ports.discard(port)
+
+
+def _run(check, stdout, stderr, env):
+    timeout = check["timeout"]
+    if os.name == "posix":
+        return _run_posix(check, stdout, stderr, env)
     if os.name != "nt":
-        raise OSError("Process tree control for checks is supported on Windows only")
+        raise OSError("Process control is unavailable on this platform")
     job = WindowsJob()
     try:
         # The runner waits for one byte and cannot start the validator before assignment.
         with subprocess.Popen(
-            [sys.executable, "-I", "-B", os.path.abspath(__file__), *check["argv"]],
+            [sys.executable, "-I", "-B", str(Path(__file__).resolve()), *check["argv"]],
             cwd=check["cwd"], stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
-            shell=False, env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
+            shell=False, env=env,
         ) as process:
             try:
                 job.assign(process.pid)

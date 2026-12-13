@@ -1,0 +1,3 @@
+include docs/*.md docs/*.gif
+recursive-include skills SKILL.md
+include traps/*.json traps/*.md

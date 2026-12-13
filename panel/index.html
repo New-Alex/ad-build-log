@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>AD Build Log</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/workspace.css">
   <script src="/app.js" defer></script>
+  <script src="/workspace.js" defer></script>
 </head>
 <body>
-  <header class="bar"><strong>AD Build Log</strong><div class="actions"><button id="review-stats" type="button">Manual review reasons</button>
-    <button id="cost-stats" type="button">Cost of verified results</button></div></header>
+  <header class="bar"><strong>AD Build Log</strong><div class="actions"><button id="adapter" type="button">Adapter · disabled</button><button id="review-stats" type="button">Manual review reasons</button>
+    <button id="theme" type="button">Light theme</button><button id="new-project" type="button">New project</button><button id="manual-card" type="button">JSON brief</button><button id="cost-stats" type="button">Cost of verified results</button></div></header>
   <div class="layout">
     <aside>
       <div class="queue"><h1>Cards</h1><button id="new" type="button">New card</button></div>
@@ -17,7 +19,7 @@
     </aside>
     <main>
       <p id="error" role="alert" hidden></p>
-      <p id="empty">Create a card from a JSON brief to start checking.</p>
+      <p id="empty">Set up your project, then create a card for the change you want to check.</p>
       <section id="card" hidden>
         <div class="card-head">
           <p id="identity"></p>
@@ -26,14 +28,17 @@
           <p id="risk-status" hidden></p>
           <p id="budget-status" role="status" hidden></p>
           <div class="actions">
-            <button class="primary" id="check">Check</button>
+            <button class="primary" id="next-step" type="button"></button>
+            <button id="check">Check</button>
             <button id="attach">Attach agent log</button>
             <button id="stop-follow" hidden>Stop following</button>
+            <button id="certificate">Certificate</button>
             <button id="close">Accept and close</button>
             <button id="close-policy" hidden>Accept by policy</button>
             <button id="handoff">Hand off</button>
             <button id="latest" hidden>Check window</button>
           </div>
+          <details id="why"><summary>Why can't I accept?</summary><ul id="why-reasons"></ul></details>
           <p id="reported-charge" hidden></p>
           <ul id="parallel-follows" hidden aria-label="Live agent usage"></ul>
         </div>
@@ -41,6 +46,7 @@
           <button id="tab-brief" role="tab" aria-controls="content" data-tab="brief">Brief</button>
           <button id="tab-history" role="tab" aria-controls="content" data-tab="history">History</button>
           <button id="tab-diff" role="tab" aria-controls="content" data-tab="diff">Changes</button>
+          <button id="tab-work" role="tab" aria-controls="content" data-tab="work">Workspace</button>
           <button id="tab-review" role="tab" aria-controls="content" data-tab="review">Review</button>
         </div>
         <div id="content" role="tabpanel" tabindex="0"></div>
@@ -65,7 +71,7 @@
       <label>From <input id="cost-since" type="date"></label>
       <label>Through <input id="cost-until" type="date"></label>
       <label>Group by <select id="cost-group"><option>day</option><option>week</option><option>month</option>
-        <option>model</option><option>provider</option><option>executor</option></select></label>
+        <option>model</option><option>provider</option><option>executor</option><option>role</option></select></label>
       <button class="primary">Apply</button>
     </form>
     <p class="dialog-error" role="alert" hidden></p>
@@ -73,6 +79,45 @@
     <div id="cost-results" class="table-scroll"></div>
     <div class="actions"><a id="cost-csv" download="verified-results.csv" hidden>Download CSV</a>
       <button type="button" data-dismiss>Close</button></div>
+  </dialog>
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <form id="project-form">
+      <h2 id="project-title">New project</h2>
+      <label>Git repository folder<input id="project-repo" required></label>
+      <button id="detect-project" type="button">Find check command</button>
+      <p id="detected-runner" role="status"></p>
+      <label>Command arguments, one per line<textarea id="project-argv" rows="6" required spellcheck="false"></textarea></label>
+      <label>Check configuration path<input id="project-config" required></label>
+      <p>For a practice repository, run <code>ad-build-log example &lt;new folder&gt; --lang python</code>.</p>
+      <p role="alert" class="dialog-error" hidden></p>
+      <div class="actions"><button id="save-project" disabled>Confirm</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="guided-dialog" aria-labelledby="guided-title">
+    <form id="guided-form">
+      <h2 id="guided-title">New card</h2>
+      <label>Git repository folder<input id="guided-repo" required></label>
+      <label>Check configuration path<input id="guided-config" required></label>
+      <label>Check name<input id="guided-check" value="default" required></label>
+      <div class="actions"><label>Card ID<input id="guided-id" required></label><label>Base branch or revision<input id="guided-base" value="main" required></label></div>
+      <label>Goal<textarea id="guided-goal" rows="2" required></textarea></label>
+      <label>Risk<select id="guided-risk"><option>normal</option><option>low</option><option>high</option></select></label>
+      <label>Budget in USD (optional)<input id="guided-budget" type="number" min="0.01" step="0.01"></label>
+      <button id="suggest-tests" type="button">Find tests</button>
+      <p id="test-suggestions" role="status"></p>
+      <div id="guided-criteria"></div>
+      <button id="add-criterion" type="button">Add criterion</button>
+      <p role="alert" class="dialog-error" hidden></p>
+      <div class="actions"><button>Create card</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="link-dialog" aria-labelledby="link-title">
+    <form id="link-form">
+      <h2 id="link-title">Link a test</h2>
+      <label>Discovered test<select id="link-choice" required></select></label>
+      <p role="alert" class="dialog-error" hidden></p>
+      <div class="actions"><button>Link test</button><button type="button" data-dismiss>Cancel</button></div>
+    </form>
   </dialog>
   <dialog id="new-dialog">
     <form id="new-form">
@@ -92,6 +137,15 @@
       <div class="actions"><button class="primary">Confirm</button><button type="button" data-dismiss>Cancel</button></div>
     </form>
   </dialog>
+  <dialog id="adapter-dialog">
+    <h2>Local orchestrator</h2>
+    <p id="adapter-state"></p>
+    <p>Read only the files below. Session IDs and revision metadata stay on this computer.</p>
+    <pre id="adapter-reads"></pre>
+    <button id="adapter-confirm">Allow these routes</button>
+    <button id="adapter-disable">Disable</button>
+    <button data-dismiss>Close</button>
+  </dialog>
   <dialog id="summary-dialog">
     <form id="summary-form">
       <h2>Hand off the task</h2>
@@ -106,6 +160,7 @@
       <p>Run the agent yourself (Codex CLI with <code>--json</code>, Claude Code with <code>--output-format stream-json --verbose</code>) and save its output to a file. For an interactive session, choose its local session JSONL file. The panel reads its usage and turn boundaries. It does not run the agent and does not trust its final message: run Check after the agent's changes.</p>
       <label>Log file path<input id="log-path" required spellcheck="false"></label>
       <label>Log format<select id="log-protocol"><option value="codex">Codex CLI (JSONL)</option><option value="claude">Claude Code (stream-json)</option><option value="codex-session">Codex session (rollout)</option><option value="claude-session">Claude Code session</option><option value="gemini-session">Gemini CLI session</option><option value="deepseek-api">DeepSeek API usage</option><option value="kimi-api">Kimi API usage</option><option value="provider-api">Other API provider usage</option><option value="cursor-usage">Cursor conversation usage</option></select></label>
+      <label>Role<select id="log-role"><option>executor</option><option>reviewer</option><option>arbiter</option></select></label>
       <label>Name for prices in the config (optional)<input id="log-executor" spellcheck="false"></label>
       <p class="dialog-error" role="alert" hidden></p>
       <div class="actions"><button class="primary">Attach</button><button type="submit" value="follow">Follow log</button><button type="button" data-dismiss>Cancel</button></div>
@@ -133,6 +188,11 @@
     <h3>Standard output</h3><pre id="stdout"></pre>
     <h3>Errors and test results</h3><pre id="stderr"></pre>
     <button type="button" data-dismiss>Close</button>
+  </dialog>
+  <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+    <p><kbd>j</kbd> next card · <kbd>k</kbd> previous card · <kbd>c</kbd> run check · <kbd>?</kbd> shortcuts</p>
+    <button id="close-shortcuts" type="button">Close</button>
   </dialog>
 </body>
 </html>

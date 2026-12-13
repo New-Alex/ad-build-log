@@ -56,6 +56,8 @@ def demo(target):
                     "config": str(config), "repo": str(repo), "check": "progress",
                     "risk": {"high_paths": ["progress.py"], "low_paths": ["*.md"]},
                     "budget": {"tokens": 500000, "usd": "2.00"},
+                    "proof": {"revert": True, "mutations": True, "repeat": 3},
+                    "protected": ["tests/**"],
                     "criteria": [{"id": "C1", "label": "Show zero as 0%", "test": "test_zero_is_not_missing"},
                                  {"id": "C2", "label": "Show missing data", "test": "test_missing_value",
                                   "must_fail_on_base": False}]}, target.parent)

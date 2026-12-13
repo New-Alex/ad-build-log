@@ -65,6 +65,20 @@ def read_report(path, *, with_count=False):
     return cases, None
 
 
+def relative_cases(cases, repo):
+    normalized = {}
+    for (classname, name, filename), rows in cases.items():
+        if filename and Path(filename).is_absolute():
+            path = Path(filename).resolve()
+            if not path.is_relative_to(repo):
+                raise ReportError("JUnit test file is outside the repository")
+            filename = path.relative_to(repo).as_posix()
+            for row in rows:
+                row.set("file", filename)
+        normalized.setdefault((classname, name, filename), []).extend(rows)
+    return normalized
+
+
 def pack_cases(cases):
     return [[key, [ElementTree.tostring(row, encoding="unicode") for row in rows]]
             for key, rows in cases.items()]
@@ -110,9 +124,12 @@ def match_suite(selector, classname, base_name, filename, cwd, repo, known_files
     if "::" not in selector:
         return selector in (base_name, f"{classname}.{base_name}")
     file, *classes, name = selector.split("::")
-    if name != base_name or not file.endswith(".py"):
+    if name != base_name:
         return False
     requested = local_files(file, cwd, repo, known_files)
+    if not file.endswith(".py"):
+        return bool(filename and not classes
+                    and set(requested).intersection(local_files(filename, cwd, repo, known_files)))
     if not requested:
         return False
     if filename and not set(requested).intersection(local_files(filename, cwd, repo, known_files)):

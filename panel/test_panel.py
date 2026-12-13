@@ -85,12 +85,13 @@ class PanelTests(unittest.TestCase):
         return self.post("/api/check", {"task": "T-1"})["attempt"]
 
     def wait_attempt(self, attempt, predicate=lambda output: output["status"] != "running"):
-        cutoff = time.monotonic() + 20
+        # One attempt may include the current check, a base inventory and a base comparison.
+        cutoff = time.monotonic() + 90
         while time.monotonic() < cutoff:
             response = self.get("/api/attempt", task="T-1", attempt=attempt)
             if predicate(response):
                 return response
-            time.sleep(0.07)
+            time.sleep(0.12)
         self.fail(f"Attempt {attempt}: {response}")
 
     def close_task(self, report, manual=None, code=200):
@@ -99,6 +100,23 @@ class PanelTests(unittest.TestCase):
             "who": "Owner", "basis": "Reviewed the changes",
             "manual": manual or [],
         }, code=code)
+
+    def test_server_close_waits_for_the_check_to_release_sqlite(self):
+        self.configure(["{python}", "-c", "import time; time.sleep(1.5)"])
+        attempt = self.start()
+        self.server.shutdown()
+        self.server.server_close()
+        with closing(sqlite3.connect(self.db)) as db:
+            state = db.execute("SELECT status,finished FROM attempts WHERE id=?", (attempt,)).fetchone()
+        self.assertEqual(state[0], "completed")
+        self.assertIsNotNone(state[1])
+        self.assertEqual(self.server.check_workers, set())
+
+    def test_tracked_file_does_not_rescan_the_whole_card(self):
+        from unittest.mock import patch
+        with patch("server.Acceptance.status", side_effect=AssertionError("unexpected full scan")):
+            result = self.get("/api/file", task="T-1", file="progress.py")
+        self.assertIn("progress_label", result["content"])
 
     def test_real_git_review_protection_and_saved_handoff(self):
         self.wait_attempt(self.start())
