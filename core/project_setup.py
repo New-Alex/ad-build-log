@@ -50,6 +50,7 @@ def project_type(repo, files):
 
 
 def discover_tests(repo, files, runner, query=""):
+    repo = repo.resolve()
     result = []
     words = set(re.findall(r"[^\W_]+", query.casefold()))
     for name in files:

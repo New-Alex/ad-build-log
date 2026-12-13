@@ -77,8 +77,8 @@ class Incomplete(ValueError):
 
 class Probes:
     def __init__(self, repo, check, files):
-        self.repo, self.check, self.files = repo, check, files
-        self.relative_cwd = Path(check["cwd"]).relative_to(repo)
+        self.repo, self.check, self.files = repo.resolve(), check, files
+        self.relative_cwd = Path(check["cwd"]).resolve().relative_to(self.repo)
         self.known = set(files)
         self.number = 0
 

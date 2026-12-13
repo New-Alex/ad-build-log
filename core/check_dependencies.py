@@ -6,7 +6,8 @@ import shutil
 def installed_dependencies(check, repo, directory):
     if check.get("runner") not in {"jest", "vitest"}:
         return
-    cwd = Path(check["cwd"]).relative_to(repo)
+    repo = repo.resolve()
+    cwd = Path(check["cwd"]).resolve().relative_to(repo)
     source = repo / cwd / "node_modules"
     destination = directory / cwd / "node_modules"
     if source.is_dir():

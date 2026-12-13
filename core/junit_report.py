@@ -66,6 +66,7 @@ def read_report(path, *, with_count=False):
 
 
 def relative_cases(cases, repo):
+    repo = repo.resolve()
     normalized = {}
     for (classname, name, filename), rows in cases.items():
         if filename and Path(filename).is_absolute():
@@ -244,6 +245,8 @@ def case_details(case, cwd, repo, known_files):
 
 
 def evidence(cases, test, cwd, repo, known_files=None):
+    # Cached base checks retain relative file names after their temporary tree is removed.
+    cwd, repo = cwd.resolve(), repo.resolve()
     selector, bracket, arguments = test.partition("[")
     groups = []
     for (classname, base_name, filename), rows in cases.items():

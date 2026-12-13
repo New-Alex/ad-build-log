@@ -12,8 +12,8 @@ from check_evidence import (base_log_paths, base_overlay, base_tree, configured_
 
 
 def base_results(app, attempt, task, check, logs, names=None):
-    repo, revision = Path(task["repo"]), task["base"]
-    relative_cwd = Path(check["cwd"]).relative_to(repo)
+    repo, revision = Path(task["repo"]).resolve(), task["base"]
+    relative_cwd = Path(check["cwd"]).resolve().relative_to(repo)
     listing = names is None
     suffix = "base-list" if listing else "base"
     overlay = {}
@@ -77,6 +77,6 @@ def check_base(app, attempt, task, check, logs, names):
         results = junit_report.unpack_cases(results)
         known_files = set(outcome["files"])
     directory = logs / f"{source_attempt}.base"
-    relative_cwd = Path(check["cwd"]).relative_to(Path(task["repo"]))
+    relative_cwd = Path(check["cwd"]).resolve().relative_to(Path(task["repo"]).resolve())
     lookup = test_lookup(results, {**check, "cwd": str(directory / relative_cwd)}, directory, known_files)
     return lookup, source_attempt, None, False

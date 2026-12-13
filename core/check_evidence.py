@@ -181,6 +181,7 @@ def baseline_files(repo, base, filenames):
 
 
 def path_in_repo(repo, filename):
+    repo = repo.resolve()
     relative = Path(filename)
     path = (repo / relative).resolve()
     if (not filename or relative.is_absolute() or relative.as_posix() != filename
@@ -291,6 +292,7 @@ def fingerprint_details(repo, check):
 
 
 def fingerprint_from_paths(repo, check, head, files, ignored):
+    repo = repo.resolve()
     # pytest loads these even when Git ignores them, so their content is part of what was checked.
     pytest_files = {name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES}
     records = []
@@ -314,7 +316,7 @@ def fingerprint_from_paths(repo, check, head, files, ignored):
 
 
 def read_check(task):
-    repo = Path(task["repo"])
+    repo = Path(task["repo"]).resolve()
     source = Path(task["config"]).resolve()
     if source.is_relative_to(repo):
         raise ValueError("The check configuration must be outside the repository")
@@ -323,6 +325,7 @@ def read_check(task):
 
 
 def validate_check(raw, repo):
+    repo = repo.resolve(strict=True)
     require_text(raw["version"], "version")
     cwd = (repo / require_text(raw["cwd"], "cwd")).resolve(strict=True)
     if not cwd.is_relative_to(repo) or not cwd.is_dir():
@@ -362,6 +365,7 @@ def validate_check(raw, repo):
 
 
 def parse_unittest(output, cwd, repo, *, include_message=False):
+    cwd, repo = cwd.resolve(), repo.resolve()
     results = {}
     for name, qualified, status in TEST_LINE.findall(output):
         if status.startswith("skipped "):
@@ -585,12 +589,13 @@ def materialize_base(repo, revision, directory, tree, overlay):
 
 
 def remove_base(directory):
+    root = directory.resolve()
     def retry_readonly(remove, path, error):
         if (os.name != "nt" or not isinstance(error, PermissionError)
                 or remove not in (os.unlink, os.rmdir)):
             raise error
         file = Path(path)
-        if file.is_symlink() or not file.resolve().is_relative_to(directory.resolve()):
+        if file.is_symlink() or not file.resolve().is_relative_to(root):
             raise error
         deadline = time.monotonic() + 0.5
         if getattr(error, "winerror", None) != 32:

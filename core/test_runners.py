@@ -14,6 +14,7 @@ def plain(output):
 
 
 def location(message, repo, cwd):
+    repo, cwd = repo.resolve(), cwd.resolve()
     for found in re.finditer(r"(?m)([^\n()]+?\.(?:[cm]?[jt]sx?|go|rs)):(\d+)(?::\d+)?", message):
         name = found[1].strip()
         for prefix in ("panicked at ", "--> ", "at "):
