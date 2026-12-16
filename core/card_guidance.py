@@ -36,6 +36,9 @@ def explain(report):
         elif manual(item):
             values = {**categories(True, detail, item["protected_files"], report["test_comparison"] or {}),
                       **item.get("risk_reasons", {})}
+            base = detail.get("base", {})
+            if "base_unavailable" in values and base.get("problem") == values.get("base_list_unavailable"):
+                values.pop("base_list_unavailable", None)
             step = "Review the evidence and record your decision"
         else:
             continue

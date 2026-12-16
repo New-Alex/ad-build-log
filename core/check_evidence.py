@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from process_tree import run_command
 import junit_report
 import test_runners
+from test_diagnostics import base_diagnostic_review, classify_failure, diagnostic, unittest_sections
 
 
 STATES = {
@@ -33,13 +34,32 @@ TEST_LINE = re.compile(
     r"(ok|FAIL|ERROR|skipped [^\n]*|expected failure|unexpected success)$", re.M,
 )
 TEST_FAILURE = re.compile(
-    r"^(FAIL|ERROR): (\S+) \(([^()]+)\)\r?\n[-]+\r?\n(.*?)(?=^[=-]{10,}|\Z)",
+    r"^={70}\r?\n(FAIL|ERROR): (\S+) \(([^()]+)\)\r?\n(?:[^\n]+\n)?-{70}\r?\n(.*?)"
+    r"(?=^={70}\r?\n(?:FAIL|ERROR|UNEXPECTED SUCCESS): |\Z)",
     re.M | re.S,
 )
+TEST_BLOCK = re.compile(r"^={70}\r?\n(?:FAIL|ERROR|UNEXPECTED SUCCESS): ", re.M)
 TEST_FOOTER = re.compile(
-    r"^Ran ([1-9]\d*) tests? in [^\n]+\n(?:\s*\n)*(?:OK|FAILED)(?: \([^\n]*\))?$",
+    r"^Ran (\d+) tests? in [^\n]+\n(?:\s*\n)*(?:OK|FAILED)(?: \(([^\n]*)\))?$",
     re.M,
 )
+
+
+def unittest_blocks(output):
+    """Return the text before the footer and whether its failure blocks match the footer's totals.
+
+    A message can contain a separator or a whole fake block. unittest does not escape it, so the
+    totals are the only way to notice that a block was added or cut short.
+    """
+    footers = list(TEST_FOOTER.finditer(output))
+    if len(footers) != 1:
+        return output, False
+    body = output[:footers[0].start()]
+    totals = {name: int(count) for name, count in re.findall(r"([a-z ]+)=(\d+)", footers[0][2] or "")}
+    totals = {name.strip(): count for name, count in totals.items()}
+    expected = (totals.get("failures", 0) + totals.get("errors", 0)
+                + bool(totals.get("unexpected successes", 0)))
+    return body, len(TEST_BLOCK.findall(body)) == expected
 
 
 def pr_of(row):
@@ -364,30 +384,62 @@ def validate_check(raw, repo):
     return check
 
 
-def parse_unittest(output, cwd, repo, *, include_message=False):
+def parse_unittest(output, cwd, repo, *, include_message=False, test_files=()):
     cwd, repo = cwd.resolve(), repo.resolve()
     results = {}
+    failures = set()
+    body, complete = unittest_blocks(output)
+
+    def repository_frames(frames):
+        paths = [((cwd / filename).resolve(), line, method) for filename, line, method in frames]
+        return [(f"{path.relative_to(repo).as_posix()}:{line}", method)
+                for path, line, method in paths if path.is_relative_to(repo)]
+
     for name, qualified, status in TEST_LINE.findall(output):
         if status.startswith("skipped "):
             status = "skipped"
         key = qualified if qualified.endswith(f".{name}") else f"{qualified}.{name}"
         results[key] = {"test": name, "status": status}
-    for status, name, qualified, trace in TEST_FAILURE.findall(output):
+    for status, name, qualified, trace in TEST_FAILURE.findall(body):
         details = {"test": name, "status": status}
-        frames = re.findall(r'^\s*File "([^"]+)", line (\d+)', trace, re.M)
-        for filename, line in reversed(frames):
-            path = (cwd / filename).resolve()
-            if path.is_relative_to(repo):
-                details["location"] = f"{path.relative_to(repo).as_posix()}:{line}"
-                break
-        if include_message and trace.strip():
-            exceptions = re.findall(r"^[A-Za-z_]\w*(?:\.\w+)*: [^\n]*", trace, re.M)
-            details["message"] = exceptions[-1] if exceptions else trace.strip().splitlines()[-1]
-        mismatch = re.search(r"^AssertionError: (.+?) != (.+)$", trace, re.M)
+        loader = "._FailedTest" in qualified
+        sections = [(head, repository_frames(frames)) for head, frames in unittest_sections(trace, loader=loader)]
+        message, local_frames = sections[-1]
+        if local_frames:
+            details["location"] = local_frames[-1][0]
+        if include_message:
+            scope = {"setUpClass": "setup", "setUpModule": "setup",
+                     "tearDownClass": "teardown", "tearDownModule": "teardown"}.get(name)
+            fixture = next((phase for _, frames in sections if frames
+                            and (phase := {"setUp": "setup", "tearDown": "teardown"}.get(frames[0][1]))), None)
+            phase = "collection" if loader else scope or fixture
+            if phase:
+                details.update(diagnostic(message, phase))
+            else:
+                module = qualified.rsplit(".", 2)[0]
+                verdicts = [classify_failure(status, head, frames[-1][0] if frames else None, module,
+                                             assertion=status == "FAIL" and bool(head) and index == len(sections),
+                                             test_files=test_files)
+                            for index, (head, frames) in enumerate(sections, 1)]
+                # Every exception in the chain must count as evidence. One that does not decides the result.
+                details.update(next((verdict for verdict in reversed(verdicts) if "diagnostic" in verdict),
+                                    verdicts[-1] if complete and all(verdicts) else {}))
+            if loader or scope:
+                details["blocks_inventory"] = True
+                if scope:
+                    details["fixture_scope"] = qualified
+        if include_message and message:
+            details["message"] = message
+        mismatch = re.match(r"^AssertionError: (.+?) != (.+)$", message or "")
         if mismatch:
             details["actual"], details["expected"] = mismatch.groups()
         key = qualified if qualified.endswith(f".{name}") else f"{qualified}.{name}"
-        results[key] = details
+        # unittest can emit both a teardown error and an assertion failure for one test.
+        # A later block never upgrades a failure that was not accepted as evidence.
+        if (not include_message or "diagnostic" in details or key not in failures
+                or "classification" in results[key]):
+            results[key] = details
+        failures.add(key)
     return results
 
 
@@ -401,7 +453,7 @@ def unittest_evidence(results, test):
     }
 
 
-def read_test_results(check, repo, sources, report, exit_code, *, include_message=False):
+def read_test_results(check, repo, sources, report, exit_code, *, include_message=False, test_files=()):
     if check.get("runner") in {"jest", "go", "rust"}:
         try:
             return test_runners.read(check, repo, sources, report, exit_code)
@@ -410,9 +462,10 @@ def read_test_results(check, repo, sources, report, exit_code, *, include_messag
     if report is None:
         output = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sources)
         footer = TEST_FOOTER.search(output)
-        if exit_code not in (0, 1) or not footer:
+        if exit_code not in (0, 1) or not footer or (footer[1] == "0" and not include_message):
             raise ValueError(f"unittest did not report a completed run (exit code {exit_code})")
-        return parse_unittest(output, Path(check["cwd"]), repo, include_message=include_message), int(footer[1])
+        return parse_unittest(output, Path(check["cwd"]), repo, include_message=include_message,
+                              test_files=test_files), int(footer[1])
     if exit_code not in (0, 1):
         meaning = junit_report.PYTEST_EXIT_REASONS.get(exit_code, "unsupported result")
         runner = check.get("runner", "pytest")
@@ -425,10 +478,10 @@ def read_test_results(check, repo, sources, report, exit_code, *, include_messag
     return cases, count
 
 
-def test_lookup(results, check, repo, known_files=None):
+def test_lookup(results, check, repo, known_files=None, test_files=()):
     if check.get("report") == "junit":
         cwd = Path(check["cwd"])
-        return lambda test: junit_report.evidence(results, test, cwd, repo, known_files)
+        return lambda test: junit_report.evidence(results, test, cwd, repo, known_files, test_files=test_files)
     return lambda test: unittest_evidence(results, test)
 
 
@@ -437,7 +490,9 @@ def test_inventory(results, expected_count, *, junit):
         inventory = junit_report.inventory(results)
         if not inventory:
             raise ValueError("The JUnit report contains no test cases")
-        if expected_count is not None and len(inventory) != expected_count:
+        if expected_count is not None and expected_count not in {
+            len(inventory), len(inventory) + junit_report.teardown_duplicates(results),
+        }:
             raise ValueError(f"JUnit listed {len(inventory)} distinct tests but reports {expected_count}")
         return inventory
     if len(results) != expected_count:
@@ -617,15 +672,59 @@ BASE_PASSED = "Test passes on the base revision"
 BASE_DISABLED = "Base check disabled in the brief"
 
 
+def api_presence(repo, base):
+    """Recognize an API-presence-only Python test at its failing base assertion."""
+    if (base["status"] != "FAIL" or not base.get("location")
+            or base.get("classification") != "assertion"):
+        return None
+    filename, _, line = base["location"].rpartition(":")
+    if not filename.endswith(".py") or not line.isdecimal():
+        return None
+    try:
+        source = ast.parse(path_in_repo(repo, filename).read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return None
+    line = int(line)
+    name = re.split(r"::|\.", base["test"].split("[", 1)[0])[-1]
+    for function in (node for node in ast.walk(source) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        if function.name != name:
+            continue
+        body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+        while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
+            if any((alias.asname or alias.name.split(".")[0]) in {"hasattr", "self", "*"} for alias in body[0].names):
+                break
+            body = body[1:]
+        if len(body) != 1 or not body[0].lineno <= line <= body[0].end_lineno:
+            continue
+        statement = body[0]
+        if isinstance(statement, ast.Assert):
+            check = statement.test
+        elif (isinstance(statement, ast.Expr) and isinstance(assertion := statement.value, ast.Call)
+              and isinstance(assertion.func, ast.Attribute) and assertion.func.attr == "assertTrue"
+              and isinstance(assertion.func.value, ast.Name) and assertion.func.value.id == "self"
+              and 1 <= len(assertion.args) <= 2 and not assertion.keywords):
+            check = assertion.args[0]
+        else:
+            continue
+        if (isinstance(check, ast.Call) and isinstance(check.func, ast.Name) and check.func.id == "hasattr"
+                and len(check.args) == 2 and not check.keywords):
+            owner, member = check.args
+            if isinstance(owner, ast.Name) and isinstance(member, ast.Constant) and isinstance(member.value, str):
+                return {"target": f"{owner.id}.{member.value}", "label": "API presence verified"}
+    return None
+
+
 def add_base_evidence(details, lookup, source_attempt, problem):
     if problem:
-        base = {"status": "unavailable", "reason": f"Could not check the test on the base revision: {problem}"}
+        base = (base_diagnostic_review({"status": "ERROR", **problem}) if isinstance(problem, dict) else
+                {"status": "unavailable", "problem": problem,
+                 "reason": f"Could not check the test on the base revision: {problem}"})
     else:
-        base = lookup(details["test"])
+        base = base_diagnostic_review(lookup(details["test"]))
         if base["status"] == "ok":
             base = {**base, "reason": BASE_PASSED,
                     "hint": 'For a test that is expected to pass on both versions, set "must_fail_on_base": false.'}
-        elif base["status"] not in ("FAIL", "ERROR", "missing"):
+        elif base["status"] not in ("FAIL", "ERROR", "unavailable"):
             base = {**base, "status": "unavailable", "reason":
                     f"Could not check the test on the base revision: test result is {base['status']}"}
     return {**details, "base": {**base, "attempt": source_attempt}}

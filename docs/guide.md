@@ -70,7 +70,9 @@ Use `tests/progress_pytest_test.py::test_progress_label_cases` to check every pa
 
 ## Check a test on the base revision
 
-A named test must pass in the working tree and fail on the card's base revision by default. Review shows both results. A test that also passes on the base cannot confirm the criterion. A reported `ERROR` on the base also counts as a failure, for example when a test cannot import a module that only exists in the change. If the base run cannot finish or report a usable result, the criterion needs manual review. A changed protected test can still require review even when it passes in the working tree and fails on the base.
+A named test must pass in the working tree and fail on the card's base revision by default. Review shows both results. A test that also passes on the base cannot confirm the criterion. For pytest and unittest, a failure to collect or prepare the tests, or an import, attribute or syntax error during a test, requires manual review. Review, `why`, check history and the certificate show the runner's diagnostic. A classified assertion or an exception reached in application code can confirm the criterion. An exception in a test file, in `conftest.py` or in a helper under a `test`, `tests` or `testing` folder requires manual review, and so does a failure the panel cannot classify. A helper stored elsewhere counts as application code. For unittest, every exception in a chained traceback must qualify. If the failure blocks do not match the totals in the unittest footer, no base failure is classified. Tests run as ordinary code, so a test written to print a fake runner report and stop the process can still forge evidence. Read new and changed tests before you accept. Import, syntax, collection and fixture errors always require manual review. If the traceback ends in a dependency, the nearest repository frame decides where the failure occurred. If the base run cannot finish or report a usable result, the criterion needs manual review. A changed protected test can still require review even when it passes in the working tree and fails on the base.
+
+An existing decision stays accepted on the same attempt and fingerprint when an upgrade changes the interpretation of its base evidence. The card records that the evidence would now require manual review. A new check uses the current rules.
 
 The base run uses a temporary copy of the files from the base commit. It overlays the current test files, including protected files and the files that define criterion tests. Deleted test files are removed from the copy. Use paths relative to the configured working directory in the check command so both runs use the files from their own tree. A repeat check reuses the base result while the base revision, check configuration and overlaid files stay the same.
 
@@ -81,6 +83,15 @@ Set `"must_fail_on_base": false` for a named test that is meant to pass on both 
 ```
 
 Review and the handoff summary record the opt-out. Whole-suite and pull-request criteria use their existing rules.
+
+### Check for a new Python API
+
+Give API presence its own criterion and link a test with one assertion such as
+`assert hasattr(calc, "triple")` (pytest) or
+`self.assertTrue(hasattr(calc, "triple"))` (unittest). If it fails at that assertion
+on the base and passes on the current revision, the criterion's evidence shows
+`API presence verified · calc.triple`. Use a separate criterion for the return value
+or other behavior of the API.
 
 ## Compare the test list with the base
 

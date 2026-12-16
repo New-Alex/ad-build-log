@@ -410,13 +410,18 @@ function renderContent() {
     for (const item of report.criteria) {
       const row = node("section", undefined, "entry");
       row.append(node("h3", item.id + " · " + item.label),
-        node("p", item.label_state, item.state));
+        node("p", report.closed && item.state === "protected" && !item.acceptance_note
+          ? "accepted after manual review" : item.label_state, item.state));
+      if (item.acceptance_note) row.append(node("p", item.acceptance_note));
       if (item.reason) row.append(node("p", item.reason));
       if (item.risk_reasons?.high_risk_criterion) row.append(node("p", "High risk: owner review required"));
       if (item.risk_reasons?.high_risk_path) row.append(node("p", "High-risk files changed: " + item.risk_reasons.high_risk_path));
       if (item.evidence) {
         const evidence = item.evidence;
         const details = evidence.details;
+        if (details.api_presence) {
+          row.append(node("p", details.api_presence.label + " · " + details.api_presence.target));
+        }
         if (details.proof) row.append(proofEvidence(details.proof));
         row.append(button("Evidence · attempt " + evidence.attempt,
           () => showRun(report.task.id, evidence.attempt), "link"));
@@ -426,7 +431,7 @@ function renderContent() {
           const base = details.base;
           const attempt = base.attempt ? " · attempt " + base.attempt : "";
           row.append(node("p", "Base run · " + base.status + attempt));
-          if (base.reason) row.append(node("p", base.reason));
+          if (base.reason && base.reason !== item.reason) row.append(node("p", base.reason));
           if (base.message) row.append(node("p", base.message));
           if (base.location) row.append(node("p", base.location));
           if (base.failed_parameters?.length) {
@@ -597,7 +602,13 @@ function criteriaSummary(criteria, closed) {
   const names = {confirmed: "confirmed", failed: "failed", stale: "stale",
     protected: closed ? "test changed, accepted after manual review" : "test changed, manual review needed", unchecked: "not checked"};
   const groups = {};
-  for (const item of criteria) (groups[item.state] ||= []).push(item.id);
+  for (const item of criteria) {
+    const base = item.evidence?.details?.base;
+    const technical = item.state === "protected" && (base?.diagnostic || base?.import_error);
+    const key = item.acceptance_note ? item.label_state
+      : technical ? (closed ? "accepted after manual review" : item.label_state) : item.state;
+    (groups[key] ||= []).push(item.id);
+  }
   return " · Criteria: " + Object.entries(groups)
     .map(([state, ids]) => (names[state] || state) + " (" + ids.join(", ") + ")").join("; ");
 }

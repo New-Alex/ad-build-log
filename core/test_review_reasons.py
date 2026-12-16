@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from acceptance import Acceptance
+from card_guidance import explain
+from certificate import export
 from example import make_example
 
 
@@ -60,6 +62,10 @@ class ReviewReasonTests(unittest.TestCase):
                   "time.sleep(20) if progress_label(0.0)!='0%' "
                   "else runpy.run_module('unittest',run_name='__main__')")
         check("TIMEOUT", argv=["{python}", "-B", "-c", runner, "-v"], timeout=3, base=base)
+        report = app.status("TIMEOUT")
+        reason = report["criteria"][0]["reason"]
+        self.assertEqual([row["reason"] for row in explain(report)["reasons"]], [reason])
+        self.assertEqual(export(app, "TIMEOUT")["criteria"][0]["reason"], reason)
         result = app.stats(since="2000-01-01", until="2099-12-31")["review_reasons"]
         for category, cards in {
             "test_files_changed": {"CHANGED", "MISSING", "SKIPPED"},

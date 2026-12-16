@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from xml.etree import ElementTree
 
+from test_diagnostics import FRAME, TRACEBACK, classify_failure, diagnostic, exception_head, unittest_exception
+
 
 MAX_REPORT_BYTES = 20_000_000
 PYTEST_EXIT_REASONS = {
@@ -205,6 +207,35 @@ def case_problem(case):
     return "ok", None
 
 
+def collection_diagnostic(path):
+    try:
+        cases = read_report(path)
+    except ReportError:
+        return None
+    return collection_issue(cases)
+
+
+def collection_issue(cases):
+    for rows in cases.values():
+        for case in rows:
+            error = case.find("error")
+            if error is not None and error.get("message") == "collection failure":
+                return pytest_diagnostic("ERROR", error.get("message"), error.text or "")
+    return None
+
+
+def teardown_duplicates(cases):
+    count = 0
+    for rows in cases.values():
+        names_with_call = {row.get("name") for row in rows if row.find("error") is None}
+        for row in rows:
+            error = row.find("error")
+            if (error is not None and row.get("name") in names_with_call
+                    and (fixture := PYTEST_FIXTURE.fullmatch(error.get("message", ""))) and fixture[1] == "teardown"):
+                count += 1
+    return count
+
+
 def inventory(cases):
     order = {"skipped": 0, "xfail": 1, "ok": 2, "FAIL": 3, "ERROR": 4}
     results = {}
@@ -222,18 +253,97 @@ def inventory(cases):
     return results
 
 
-def case_details(case, cwd, repo, known_files):
+PYTEST_FIXTURE = re.compile(r'^failed on (setup|teardown) with "(.*?)"$', re.S)
+PYTEST_EXCEPTION = re.compile(r"^(?:builtins\.)?(?:ModuleNotFoundError|ImportError|"
+                              r"AttributeError|SyntaxError|IndentationError|TabError)(?::.*)?$")
+
+
+def pytest_diagnostic(status, message, trace):
+    if status == "ERROR":
+        if message == "collection failure":
+            # Pytest prefixes exception headers in collection traces with E.
+            headers = [head for line in trace.splitlines() if line.startswith("E ")
+                       and (head := exception_head(line[1:]))]
+            specific = next((head for head in headers if PYTEST_EXCEPTION.fullmatch(head)), None)
+            return diagnostic(specific or (headers[0] if headers else message), "collection")
+        if fixture := PYTEST_FIXTURE.fullmatch(message):
+            return diagnostic(fixture[2].splitlines()[0] if fixture[2] else message, fixture[1])
+        return diagnostic(exception_head(message) or message, "test")
+    return {}
+
+
+def label_assertion_subclasses(cases, cwd, repo, known_files):
+    for rows in cases.values():
+        for case in rows:
+            case.attrib.pop("adbl-assertion-subclass", None)
+            failure = case.find("failure")
+            if failure is None:
+                continue
+            head = exception_head(failure.get("message"))
+            if not head:
+                continue
+            name = head.partition(":")[0].rsplit(".", 1)[-1]
+            paths = TRACE_LOCATION.findall(failure.text or "")
+            for filename, line in reversed(paths):
+                candidates = local_files(filename, cwd, repo, known_files)
+                if candidates:
+                    if is_local_assertion_subclass(candidates[0], name, int(line)):
+                        case.set("adbl-assertion-subclass", "true")
+                    break
+
+
+def is_local_assertion_subclass(path, name, line):
+    try:
+        body = ast.parse(path.read_bytes()).body
+    except (OSError, SyntaxError, ValueError):
+        return False
+    names = {"AssertionError"}
+    for node in body:
+        if isinstance(node, ast.ClassDef):
+            if any(isinstance(base, ast.Name) and base.id in names for base in node.bases):
+                names.add(node.name)
+            else:
+                names.discard(node.name)
+    if name not in names or name == "AssertionError":
+        return False
+    for statement in body:
+        for node in ast.walk(statement):
+            if isinstance(node, ast.Raise) and node.lineno == line:
+                exception = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+                if isinstance(exception, ast.Name) and exception.id == name:
+                    return True
+    return False
+
+
+def pytest_failure(status, message, location, module, test_files, *, assertion_subclass=False):
+    if status == "FAIL":
+        head = exception_head(message)
+        if not head and FRAME.match(message):
+            # SyntaxError's rendered message starts with its source frame and caret.
+            head = unittest_exception(f"{TRACEBACK}\n{message}")
+        return classify_failure(status, head, location, module,
+                                assertion=assertion_subclass or message.startswith(("assert ", "Failed: DID NOT RAISE ")),
+                                test_files=test_files)
+    return {}
+
+
+def case_details(case, cwd, repo, known_files, *, test_files=()):
     status, problem = case_problem(case)
     details = {"test": case.get("name"), "status": status}
     if problem is None:
         return details
     details["message"] = problem.get("message") or status
     trace = problem.text or ""
+    details.update(pytest_diagnostic(status, details["message"], trace))
     for filename, line in reversed(TRACE_LOCATION.findall(trace)):
         location = local_location(filename, line, cwd, repo, known_files)
         if location:
             details["location"] = location
             break
+    if "diagnostic" not in details:
+        module = reported_module(case.get("classname", ""), cwd, repo, known_files)
+        details.update(pytest_failure(status, details["message"], details.get("location"), module, test_files,
+                                      assertion_subclass=case.get("adbl-assertion-subclass") == "true"))
     line = case.get("line", "")
     if "location" not in details and re.fullmatch(r"\d{1,9}", line):
         # Pytest's xUnit 1 file/line attributes use zero-based lines.
@@ -244,7 +354,7 @@ def case_details(case, cwd, repo, known_files):
     return details
 
 
-def evidence(cases, test, cwd, repo, known_files=None):
+def evidence(cases, test, cwd, repo, known_files=None, *, test_files=()):
     # Cached base checks retain relative file names after their temporary tree is removed.
     cwd, repo = cwd.resolve(), repo.resolve()
     selector, bracket, arguments = test.partition("[")
@@ -259,9 +369,17 @@ def evidence(cases, test, cwd, repo, known_files=None):
         return {"test": test, "status": status,
                 "reason": f"Test name is {status} in the JUnit report"}
     rows = groups[0]
-    details = [case_details(row, cwd, repo, known_files) for row in rows]
+    details = [case_details(row, cwd, repo, known_files, test_files=test_files) for row in rows]
     failed = [item for item in details if item["status"] != "ok"]
     result = {**(failed or details)[0], "test": test}
+    technical = next((item for item in failed if "diagnostic" in item), None)
+    unresolved = next((item for item in failed if item["status"] in {"FAIL", "ERROR"}
+                       and "classification" not in item), None)
+    if blocked := technical or unresolved:
+        result.pop("classification", None)
+        for key in ("diagnostic", "phase", "import_error"):
+            if key in blocked:
+                result[key] = blocked[key]
     names = {row.get("name") for row in rows}
     if any("[" in name for name in names):
         # Pytest can emit separate call and teardown rows for the same case.

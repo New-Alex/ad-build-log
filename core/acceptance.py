@@ -17,6 +17,7 @@ import risk
 import budget
 import openrouter_usage
 import database_schema
+from test_diagnostics import base_diagnostic_review
 import collaboration
 import proof_checks as test_proof
 import base_check
@@ -26,6 +27,7 @@ from check_evidence import (
     BASE_PASSED,
     STATES,
     add_base_evidence,
+    api_presence,
     base_changes,
     can_contain_tests,
     baseline_files,
@@ -305,6 +307,9 @@ class Acceptance:
                             details = {**details, "base": {"status": "disabled", "reason": BASE_DISABLED}}
                         elif passed:
                             details = add_base_evidence(details, base_lookup, base_attempt, base_problem)
+                            if (check.get("runner") in (None, "pytest", "unittest")
+                                    and (presence := api_presence(repo, details["base"]))):
+                                details["api_presence"] = presence
                             if details["base"]["status"] == "ok":
                                 passed = False
                                 details["reason"] = BASE_PASSED
@@ -404,10 +409,15 @@ class Acceptance:
             state = "unchecked"
             reason = (latest["reason"] or latest["status"]) if latest else None
             changed_since = []
+            legacy_base_review = False
             if row["pending_test"]:
                 reason = "Test not written yet"
             elif proof is not None:
                 proof["details"] = json.loads(proof["details"])
+                if base := proof["details"].get("base"):
+                    updated = base_diagnostic_review(base)
+                    legacy_base_review = base["status"] in {"FAIL", "ERROR"} and updated["status"] == "unavailable"
+                    proof["details"]["base"] = updated
                 if proof["fingerprint"] != current:
                     if proof["fingerprint"] not in changes_cache:
                         old = self.db.execute("SELECT * FROM manifests WHERE fingerprint=?",
@@ -431,8 +441,13 @@ class Acceptance:
                         state, reason = "confirmed", None
                 elif proof["passed"] and row["test"] and row["must_fail_on_base"] and "base" not in proof["details"]:
                     state, reason = "stale", "A base check is required. Run the check again."
+                elif proof["passed"] and (base := proof["details"].get("base", {})).get("diagnostic", base.get("import_error")):
+                    state, reason = "protected", proof["details"]["base"]["reason"]
                 elif proof["passed"] and comparison and comparison["reason"]:
-                    state, reason = "protected", comparison["reason"]
+                    base = proof["details"].get("base", {})
+                    state = "protected"
+                    reason = (base["reason"] if base.get("problem") and base["problem"] == comparison["base_problem"]
+                              else comparison["reason"])
                 elif proof["passed"] and proof["details"].get("base", {}).get("status") == "unavailable":
                     state, reason = "protected", proof["details"]["base"]["reason"]
                 elif proof["passed"] and (reasons := test_proof.reasons(proof["details"])):
@@ -443,9 +458,17 @@ class Acceptance:
                     state = "confirmed" if proof["passed"] else "failed"
                     reason = None if proof["passed"] else proof["details"].get(
                         "reason", None if pr else "The check output does not confirm the criterion")
-            criteria.append({**dict(row), "state": state, "label_state": STATES[state],
+            label_state = STATES[state]
+            if state == "protected":
+                base = proof["details"].get("base", {})
+                if base.get("import_error"):
+                    label_state = "base import failed, manual review needed"
+                elif base.get("status") == "unavailable":
+                    label_state = "base evidence needs manual review"
+            criteria.append({**dict(row), "state": state, "label_state": label_state,
                              "reason": reason, "evidence": proof, "protected_files": protected,
-                             "changed_since": changed_since})
+                             "changed_since": changed_since,
+                             **({"legacy_base_review": True} if legacy_base_review else {})})
         policy = risk.effective(self.db, task, definitions)
         failures = (saved_run_failures(latest, comparison, check, repo)
                     if latest and risk.low_criteria(policy) and risk.low_paths(policy, files) else [])
@@ -476,9 +499,19 @@ class Acceptance:
                 (decision["id"],),
             )]
         if closed:
-            closed = set(decisions[-1]["manual"]) == {
-                row["id"] for row in criteria if risk.manual(row)
-            } and all(row["state"] in ("confirmed", "protected") for row in criteria)
+            recorded_manual = set(decisions[-1]["manual"])
+            required_manual = {row["id"] for row in criteria if risk.manual(row)}
+            newly_reviewed = {
+                row["id"] for row in criteria if row.get("legacy_base_review") and row["state"] == "protected"
+                and not row["protected_files"] and not row.get("risk_reasons")
+            }
+            closed = (recorded_manual <= required_manual <= recorded_manual | newly_reviewed
+                      and all(row["state"] in ("confirmed", "protected") for row in criteria))
+            if closed:
+                for row in criteria:
+                    if row["id"] in required_manual - recorded_manual:
+                        row["acceptance_note"] = "Accepted before this base evidence required manual review."
+                        row["label_state"] = "accepted under previous rules"
         blocker = self.tree_blocker(task["repo"])
         runs = [dict(row) for row in self.db.execute("""
             SELECT r.id,r.executor,r.finished,r.status,r.reason,r.exe AS log,r.thread_id,r.usage,
@@ -528,8 +561,14 @@ class Acceptance:
         """Plain-language result of one check attempt (not just 'completed')."""
         if attempt["status"] != "completed":
             return None
-        rows = self.db.execute("SELECT passed FROM evidence WHERE attempt=?", (attempt["id"],)).fetchall()
+        rows = self.db.execute("SELECT passed, details FROM evidence WHERE attempt=? ORDER BY criterion",
+                               (attempt["id"],)).fetchall()
         failed = sum(1 for row in rows if not row["passed"])
+        base_reasons = {}
+        for row in rows:
+            base = base_diagnostic_review(json.loads(row["details"]).get("base", {}))
+            if base.get("diagnostic") or base.get("import_error"):
+                base_reasons[base["reason"]] = None
         tests = ""
         try:
             tail = Path(attempt["stderr"]).read_text(encoding="utf-8", errors="replace")[-4000:]
@@ -542,7 +581,7 @@ class Acceptance:
             pass
         verdict = (f"{failed} of {len(rows)} criteria failed" if failed
                    else f"criteria tests passed ({len(rows)} of {len(rows)})")
-        return "Check: " + verdict + (f" · {tests}" if tests else "")
+        return " · ".join(filter(None, ["Check: " + verdict, tests, *base_reasons]))
 
     def review_stats(self, since=None, until=None):
         with self.db:
@@ -630,6 +669,8 @@ class Acceptance:
             attempts = {row["id"]: row for row in report["attempts"]}
             for row in report["criteria"]:
                 lines.append(f"- {row['id']} · {row['label']}: {row['label_state']}")
+                if row.get("acceptance_note"):
+                    lines.append(f"  - {row['acceptance_note']}")
                 if row["reason"]:
                     lines.append(f"  - {row['reason']}")
                 if row["protected_files"]:

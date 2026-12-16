@@ -20,7 +20,7 @@ def export(app, task):
             head = [head_revision(Path(report["task"]["repo"]))]
         if report["closed"]:
             for row in report["criteria"]:
-                if row["state"] == "protected":
+                if row["state"] == "protected" and not row.get("acceptance_note"):
                     row["label_state"] = "accepted after manual review"
         return {
             "schema": 1, "task": task, "goal": report["task"]["goal"],

@@ -32,8 +32,8 @@ def categories(passed, details, protected, comparison):
     for key, category in (("missing", "tests_missing"), ("newly_skipped", "tests_skipped")):
         if comparison.get(key):
             reasons[category] = ", ".join(comparison[key])
-    if comparison.get("base_problem"):
-        reasons["base_list_unavailable"] = comparison["base_problem"]
+    if (problem := comparison.get("base_problem")) and problem != base.get("diagnostic", base.get("import_error")):
+        reasons["base_list_unavailable"] = problem
     if comparison.get("current_problem"):
         reasons["other"] = comparison["current_problem"]
     return reasons
