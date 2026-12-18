@@ -1,0 +1,38 @@
+name: Where did you stop?
+description: Tell us the first step that blocked you while trying AD Build Log.
+title: "[First run] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use the sample project. Leave out personal paths, usernames,
+        source code, keys, private URLs and logs. A short error message is enough.
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11, macOS 15 or Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: Run python --version in the same terminal. If it fails, write "unavailable".
+      placeholder: Python 3.12.10
+    validations:
+      required: true
+  - type: textarea
+    id: step
+    attributes:
+      label: Where did you stop?
+      description: Which instruction did you follow and what happened?
+      placeholder: I opened the sample and could not find the BOOK card.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Command output (optional)
+      description: Copy just the relevant error after removing private details. Skip this if you are unsure.
+      render: text

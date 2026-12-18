@@ -222,6 +222,13 @@ def _port():
 
 
 def run_command(check, stdout, stderr):
+    # In a Store venv Windows can start the real interpreter outside the
+    # launcher's job. An empty job would then give a false stop confirmation.
+    if (os.name == "nt" and sys.prefix != sys.base_prefix
+            and Path(sys.base_prefix).name.lower().startswith("pythonsoftwarefoundation.python.")
+            and Path(sys.base_prefix).parent.name.lower() == "windowsapps"):
+        raise OSError("Cannot guarantee process cleanup in a Microsoft Store virtual environment. "
+                      "Create a new environment with Python from python.org.")
     with tempfile.TemporaryDirectory(prefix="adbl-check-") as folder:
         port = _port()
         try:

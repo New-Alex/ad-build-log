@@ -362,7 +362,14 @@ def validate_check(raw, repo):
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise ValueError("Check command needs an executable file")
     else:
-        executable = executable.resolve(strict=True)
+        try:
+            executable = executable.resolve(strict=True)
+        except OSError as exc:
+            # Windows Store can launch this interpreter through an app execution
+            # alias even when GetFinalPathNameByHandle fails with ERROR_CANT_ACCESS_FILE.
+            if (executable != Path(sys.executable) or getattr(exc, "winerror", None) != 1920
+                    or executable.stat().st_reparse_tag != stat.IO_REPARSE_TAG_APPEXECLINK):
+                raise
     if not executable.is_file() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
         raise ValueError("Windows needs an .exe executable")
     timeout = raw["timeout"]
@@ -462,6 +469,14 @@ def read_test_results(check, repo, sources, report, exit_code, *, include_messag
     if report is None:
         output = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sources)
         footer = TEST_FOOTER.search(output)
+        # Some unittest versions exit 5 when module setup fails before the
+        # first test. Keep the explanation, never a test result or proof.
+        if exit_code == 5 and include_message and footer and footer[1] == "0":
+            errors = parse_unittest(output, Path(check["cwd"]), repo, include_message=True,
+                                    test_files=test_files)
+            if errors and all(row.get("blocks_inventory") and row.get("diagnostic")
+                              for row in errors.values()):
+                return errors, 0
         if exit_code not in (0, 1) or not footer or (footer[1] == "0" and not include_message):
             raise ValueError(f"unittest did not report a completed run (exit code {exit_code})")
         return parse_unittest(output, Path(check["cwd"]), repo, include_message=include_message,
@@ -617,12 +632,23 @@ def base_log_paths(logs, attempt, has_report, suffix="base"):
             logs / f"{stem}.junit.xml" if has_report else None)
 
 
+def reserved_windows_name(part):
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    # Python 3.12 lacks isreserved. Check individual components, including
+    # alternate data streams and device names with a file extension.
+    stem = part.partition(".")[0].rstrip(" ").upper()
+    return (part.endswith((" ", ".")) or bool(re.search(r'[\x00-\x1f"*?:<>|]', part))
+            or stem in {"CON", "PRN", "NUL", "AUX", "CONIN$", "CONOUT$"}
+            or bool(re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)))
+
+
 def materialize_base(repo, revision, directory, tree, overlay):
     names = tree.keys() - overlay.keys() | {name for name, data in overlay.items() if data is not None}
     destinations = {}
     for name in sorted(names):
         path = path_in_repo(directory, name)
-        if os.name == "nt" and any(os.path.isreserved(part) for part in Path(name).parts):
+        if os.name == "nt" and any(reserved_windows_name(part) for part in Path(name).parts):
             raise ValueError(f"Invalid path in the base revision: {name}")
         key = os.path.normcase(str(path))
         if key in destinations:

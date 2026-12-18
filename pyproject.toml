@@ -7,7 +7,7 @@ name = "ad-build-log"
 dynamic = ["version"]
 description = "Local acceptance panel for work done by coding agents: criteria checked by tests, agent logs, history and handoff summaries"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Alexander Domnichev" }]

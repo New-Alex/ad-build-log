@@ -12,6 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -24,9 +25,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - name: Interpreter for the original Windows migration fixture
+        if: runner.os == 'Windows' && matrix.python == '3.12'
+        id: legacy
+        uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+          update-environment: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
       - name: Install package and test runner
         run: python -m pip install . pytest
       - name: Validate source and wheel metadata
@@ -51,6 +59,7 @@ jobs:
       - name: Core and available practice projects
         env:
           ADBL_TEST_V100_SOURCE: ${{ github.workspace }}/.migration-v100
+          ADBL_V100_PYTHON: ${{ steps.legacy.outputs.python-path }}
           ADBL_PRACTICE: "1"
         run: python -B -m unittest discover -s core -v
       - name: Open pilot controls

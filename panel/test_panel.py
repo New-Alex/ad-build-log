@@ -72,6 +72,28 @@ class PanelTests(unittest.TestCase):
             self.assertIn("-P", settings["args"])
             self.assertIn("executor", settings["args"])
 
+    def test_external_link_opens_only_the_static_home_page(self):
+        navigation = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+                      "Sec-Fetch-Dest": "document", "Referer": "https://example.org/"}
+        for site in ("cross-site", "same-site"):
+            with self.subTest(site=site):
+                headers = {**navigation, "Sec-Fetch-Site": site}
+                page = self.request("GET", "/", headers=headers)
+                self.assertEqual(page, Path(__file__).with_name("index.html").read_bytes().decode("utf-8"))
+                self.assertNotIn(self.token, page)
+                self.assertNotIn(self.brief["goal"], page)
+        for path in ("/api/session", "/api/task?task=T-1", "/api/events", "/app.js"):
+            self.request("GET", path, headers=navigation, code=403)
+        for change in ({"Host": "foreign.invalid"}, {"Origin": "https://example.org"},
+                       {"Sec-Fetch-Dest": "iframe"}, {"Sec-Fetch-Mode": "cors"}):
+            self.request("GET", "/", headers={**navigation, **change}, code=403)
+        self.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"}, code=403)
+        headers = {**navigation, "Origin": self.server.origin, "X-CSRF-Token": self.token,
+                   "Content-Type": "application/json"}
+        for route in ("/", "/api/check"):
+            self.post(route, {"task": "T-1"}, headers=headers, code=403)
+        self.assertEqual(self.status()["attempts"], [])
+
     def test_localhost_origin(self):
         host = f"localhost:{self.server.server_port}"
         origin = "http://" + host

@@ -6,20 +6,24 @@ A passing test can miss the bug. AD Build Log checks a change against the goal y
 
 ## Install the beta
 
-Use **Python 3.14 or newer and Git** in a fresh virtual environment. Check `python --version` and `git --version` first. Once the beta tag is published, install it from GitHub.
+Use **Python 3.12 or newer and Git**. Check `python --version` and `git --version` first. On Windows, use [Python from python.org](https://www.python.org/downloads/windows/). The panel refuses checks in virtual environments created with Microsoft Store Python because a child process can survive a timeout.
+
+Activate a fresh [virtual environment](docs/platform.md) and run
 
 ```sh
-python -m pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b3
+pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b4
 ad-build-log --version
 ```
 
-Expect `1.2.0b3`. For a local candidate before publication, run `python -m pip install .` from its source directory instead. Keep the same environment active.
+Expect `1.2.0b4`. Keep this environment active for the rest of the guide.
+
+Got stuck? [Tell us where you stopped](https://github.com/New-Alex/ad-build-log/issues/new?template=where-did-you-stop.yml). Leave out personal paths, credentials and source code.
 
 ## Connect your first agent
 
 Choose **Connect agent** in the header. Select Claude Code, Codex, Gemini CLI or Cursor and a role. Copy the local settings and check the connection. [Follow the illustrated first run](docs/agents.md#first-run).
 
-## Review changes in 1.2 beta 3
+## Review changes in 1.2 beta 4
 
 - [Compare responses, screenshots and timings](docs/pairs.md) and export a local HTML draft.
 - [Repeat a client issue](docs/client-cases.md) using recorded events before and after an update.
@@ -32,7 +36,7 @@ These tools describe evidence. They never accept a card or send a report.
 
 A customer cancels a booking. The status test passes. Can a second customer reserve the same slot?
 
-From an empty folder outside the checkout run
+From an empty folder, run
 
 ```sh
 ad-build-log booking demo --walkthrough

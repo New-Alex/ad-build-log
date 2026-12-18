@@ -8,12 +8,33 @@ import unittest
 from importlib.util import find_spec
 
 from acceptance import Acceptance
+from check_evidence import read_test_results
 from card_guidance import explain
 from certificate import export
 from check_evidence import add_base_evidence
 
 
 class BaseDiagnosticsTests(unittest.TestCase):
+    def test_zero_tests_exit_five_keeps_only_fixture_diagnostics(self):
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "unittest.log"
+            output = ("=" * 70 + "\nERROR: setUpModule (tests.test_calc)\n" + "-" * 70
+                      + '\nTraceback (most recent call last):\n  File "tests/test_calc.py", line 2, in setUpModule\n'
+                      + "RuntimeError: fixture unavailable\n\n" + "-" * 70
+                      + "\nRan 0 tests in 0.001s\n\nFAILED (errors=1)\n")
+            log.write_text(output, encoding="utf-8")
+            args = ({"cwd": tmp}, Path(tmp), [log], None, 5)
+            results, count = read_test_results(*args, include_message=True)
+            self.assertEqual(count, 0)
+            self.assertTrue(next(iter(results.values()))["blocks_inventory"])
+            with self.assertRaises(ValueError):
+                read_test_results(*args)
+            for other in (output.replace("setUpModule", "test_value"), output.replace("Ran 0", "Ran 1"),
+                          "Ran 0 tests in 0.001s\n\nOK\n"):
+                log.write_text(other, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_test_results(*args, include_message=True)
+
     def run_case(self, runner, scenario, legacy=None):
         folder = TemporaryDirectory(prefix="base diagnostics ")
         self.addCleanup(folder.cleanup)
@@ -132,7 +153,11 @@ class BaseDiagnosticsTests(unittest.TestCase):
         calc.write_text("value = 1\ndef triple(): return 3\n", encoding="utf-8")
         git("add", ".")
         git("commit", "-qm", "Fix behavior and add API")
-        check = {"version": "1", "cwd": ".", "timeout": 60, "argv": [sys.executable, "-B", "-m", runner]}
+        interpreter = sys.executable
+        if legacy and os.name == "nt" and "windowsapps" in Path(interpreter).as_posix().lower().split("/"):
+            # The old release cannot resolve the Store alias in the check configuration.
+            interpreter = os.getenv("ADBL_V100_PYTHON") or interpreter
+        check = {"version": "1", "cwd": ".", "timeout": 60, "argv": [interpreter, "-B", "-m", runner]}
         if runner == "pytest":
             check.update(report="junit")
             check["argv"] += ["-q", "-p", "no:cacheprovider", "--junitxml={report}"]
@@ -152,7 +177,9 @@ class BaseDiagnosticsTests(unittest.TestCase):
         if legacy:
             brief_file = root / "brief.json"
             brief_file.write_text(json.dumps(brief), encoding="utf-8")
-            command = [sys.executable, "-B", "-m", "ad_build_log", "--db", str(db)]
+            # The released Windows fixture calls os.path.isreserved (3.13+).
+            legacy_python = os.getenv("ADBL_V100_PYTHON") or sys.executable
+            command = [legacy_python, "-B", "-m", "ad_build_log", "--db", str(db)]
             for action in (("create", str(brief_file)), ("check", "API"),
                            ("close", "API", "--who", "Owner", "--by-policy")):
                 result = subprocess.run(command + list(action), cwd=legacy, capture_output=True)

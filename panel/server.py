@@ -181,8 +181,14 @@ class Request(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", [])
         if len(hosts) != 1 or hosts[0] not in (self.server.host, f"localhost:{self.server.server_port}"):
             return False
+        sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if sites in (["cross-site"], ["same-site"]):
+            # A link may open the static shell. Data and tokens require separate same-origin requests.
+            return (self.command == "GET" and self.path == "/" and not origin
+                    and self.headers.get_all("Sec-Fetch-Mode") == ["navigate"]
+                    and self.headers.get_all("Sec-Fetch-Dest") == ["document"])
         return ((origin == ["http://" + hosts[0]] or (not origin and not modifying))
-                and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+                and sites in ([], ["none"], ["same-origin"])
                 and (not modifying or secrets.compare_digest(
                     self.headers.get("X-CSRF-Token", "").encode("utf-8"), self.server.token.encode("ascii")
                 )))

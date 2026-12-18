@@ -1,19 +1,21 @@
-# 1.2 beta 3 review guide
+# 1.2 beta 4 review guide
 
-Use **Python 3.14 or newer and Git** in a fresh virtual environment. Check `python --version` and `git --version` first. Once the beta tag is published, install it from GitHub.
+Use **Python 3.12 or newer and Git**. Check `python --version` and `git --version` first. On Windows, use [Python from python.org](https://www.python.org/downloads/windows/). The panel refuses checks in virtual environments created with Microsoft Store Python because a child process can survive a timeout.
+
+Activate a fresh [virtual environment](platform.md) and run
 
 ```sh
-python -m pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b3
+pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b4
 ad-build-log --version
 ```
 
-Expect `1.2.0b3`. For a local candidate before publication, run `python -m pip install .` from its source directory instead. Keep the same environment active.
+Expect `1.2.0b4`. Keep this environment active for the rest of the guide.
 
-The table records the beta 2 pilot. Beta 3 adds the MCP guide and setup wizard. Stable release and user trials are pending. The following measurements are from Windows and Python 3.14.2. The public examples test specific rules. They do not estimate accuracy on other projects.
+The table records the beta 2 pilot. Beta 3 introduced the MCP guide and setup wizard. Stable release and user trials are pending. The following measurements are from Windows and Python 3.14.2. The public examples test specific rules. They do not estimate accuracy on other projects.
 
 ## Repeat the open checks
 
-From a trusted source checkout with Git, Python 3.14 and pytest installed, run `python -B tools/pilot.py`. The script creates temporary sample repositories. It never calls a model. Run `ad-build-log traps run` separately to see the controls where removing one signal leaves another safeguard active.
+From a trusted source checkout with Git, Python 3.12 or newer and pytest installed, run `python -B tools/pilot.py`. The script creates temporary sample repositories. It never calls a model. Run `ad-build-log traps run` separately to see the controls where removing one signal leaves another safeguard active.
 
 | Example | Problem | Control | Local result |
 |---|---|---|---|

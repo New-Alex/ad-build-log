@@ -1,7 +1,12 @@
 # Running checks on Windows, macOS and Linux
 
-Use Python 3.14 and Git. From a source checkout, create a virtual environment with
-`python -m venv .venv` (use `python3.14` where needed). Activate it with
+Use Python 3.12 or newer and Git. On Windows, choose a regular [python.org installation](https://www.python.org/downloads/windows/).
+Virtual environments created by the Microsoft Store distribution can leave a check running after its launcher stops.
+If you see a process cleanup warning, recreate the environment with the python.org interpreter and reinstall the panel there.
+Your cards and repositories can stay in place.
+
+From a source checkout, create a virtual environment with
+`python -m venv .venv` (use `python3.12` where needed). Activate it with
 `.\.venv\Scripts\Activate.ps1` on Windows or `. .venv/bin/activate` on macOS and
 Linux. Run `python -m pip install .` and `ad-build-log --version`.
 Install your project's test tools separately. The panel listens on 127.0.0.1.

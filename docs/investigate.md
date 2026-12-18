@@ -2,16 +2,18 @@
 
 ## A local experiment with two customers
 
-Use **Python 3.14 or newer and Git** in a fresh virtual environment. Check `python --version` and `git --version` first. Once the beta tag is published, install it from GitHub.
+Use **Python 3.12 or newer and Git**. Check `python --version` and `git --version` first. On Windows, use [Python from python.org](https://www.python.org/downloads/windows/). The panel refuses checks in virtual environments created with Microsoft Store Python because a child process can survive a timeout.
+
+Activate a fresh [virtual environment](platform.md) and run
 
 ```sh
-python -m pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b3
+pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b4
 ad-build-log --version
 ```
 
-Expect `1.2.0b3`. For a local candidate before publication, run `python -m pip install .` from its source directory instead. Keep the same environment active. Back up the closed database and its logs before an upgrade. Opening it migrates the schema. Restore the backup to return to an earlier release.
+Expect `1.2.0b4`. Keep this environment active for the rest of the guide. Back up the closed database and its logs before an upgrade. Opening it migrates the schema. Restore the backup to return to an earlier release.
 
-In an empty directory outside your checkout, run
+In an empty directory, run
 
 ```sh
 ad-build-log booking demo --walkthrough
