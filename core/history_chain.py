@@ -14,7 +14,7 @@ TABLES = {
     "task_risk": "task", "task_budgets": "task", "task_proof": "task",
     "review_reasons": "attempt", "decision_review_reasons": "decision",
     "publications": "task", "proposals": "task", "protections": "task",
-    "usage_requests": "run", "usage_turns": "run",
+    "usage_requests": "run", "usage_turns": "run", "observations": "task",
 }
 
 
@@ -44,6 +44,8 @@ def migrate(db, timestamp):
     rows = []
     for table in TABLES:
         fields = columns(db, table)
+        if table == "observations" and not fields:  # Added after the baseline migration
+            continue
         for row in db.execute(f"SELECT t.rowid,{owner(table,'t.')},t.* FROM {table} t"):
             record = dict(zip(fields, tuple(row)[2:]))
             at = record.get("at") or record.get("started") or timestamp

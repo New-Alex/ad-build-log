@@ -36,7 +36,7 @@ def base_results(app, attempt, task, check, logs, names=None):
         files = [[name, None if data is None else hashlib.sha256(data).hexdigest()]
                  for name, data in overlay.items()]
         key_parts = [revision, check, files]
-    key = hashlib.sha256(json.dumps(["base-test-diagnostics-v3", *key_parts], sort_keys=True).encode("ascii")).hexdigest()
+    key = hashlib.sha256(json.dumps(["base-test-diagnostics-v4", *key_parts], sort_keys=True).encode("ascii")).hexdigest()
     row = app.db.execute("SELECT attempt,outcome FROM base_checks WHERE cache_key=?", (key,)).fetchone()
     if row is not None:
         return row["attempt"], json.loads(row["outcome"])

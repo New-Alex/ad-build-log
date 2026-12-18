@@ -279,17 +279,16 @@ def main(command, argv):
     args = parser.parse_args(argv)
     try:
         if command == "mcp-config":
-            print(configuration(args))
+            heading, snippet = configuration(args)
+            print(heading, file=sys.stderr)
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(snippet)
             return 0
         app = Acceptance(args.db)
         with closing(app.db):
             if command == "mcp-check":
-                from process_tree import process_alive
-                rows = [dict(row) for row in app.db.execute(
-                    "SELECT client,model,role,last_seen,connected,pid FROM review_clients ORDER BY last_seen DESC LIMIT 100")]
-                for row in rows:
-                    row["connected"] = bool(row["connected"] and process_alive(row["pid"]))
-                print(json.dumps(rows, ensure_ascii=False, indent=2))
+                print(json.dumps(connections(app.db), ensure_ascii=False, indent=2))
                 return 0
             home = Path.home()
             roots = tuple(path.resolve() for path in (
@@ -301,15 +300,46 @@ def main(command, argv):
     return 0
 
 
+def connections(db):
+    from process_tree import process_alive
+    active, previous = [], []
+    for record in db.execute("""SELECT client,model,role,last_seen,connected,pid
+            FROM review_clients ORDER BY last_seen DESC"""):
+        if not record["connected"] and len(previous) >= 100:
+            continue
+        row = dict(record)
+        row["connected"] = bool(row["connected"] and process_alive(row["pid"]))
+        (active if row["connected"] else previous).append(row)
+    return active + previous[:max(0, 100 - len(active))]
+
+
+def setup_preview(database, agent, role):
+    if agent not in CLIENTS or role not in review.ROLES:
+        raise ValueError("Select a supported client and role")
+    args = argparse.Namespace(db=database, agent=agent, role=role, model="not declared", session_root=[])
+    heading, snippet = configuration(args)
+    return {"destination": heading.removeprefix("# "), "snippet": snippet,
+            "format": "TOML" if agent == "codex" else "JSON"}
+
+
 def configuration(args):
-    executable = str(Path(sys.executable).resolve())
-    values = ["-m", "ad_build_log", "mcp", "--db", str(args.db.resolve()), "--role", args.role, "--model", args.model]
+    # Preserve the venv interpreter symlink. Do not resolve imports from the client's checkout.
+    executable = str(Path(sys.executable).absolute())
+    values = ["-E", "-P"]
+    root = Path(__file__).resolve().parents[1]
+    if (root / "ad_build_log" / "__main__.py").is_file():
+        values.extend(["-c", "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                       "runpy.run_module('ad_build_log',run_name='__main__')", str(root)])
+    else:
+        values.extend(["-m", "ad_build_log"])
+    values.extend(["mcp", "--db", str(args.db.resolve()), "--role", args.role, "--model", args.model])
     for root in args.session_root:
         values.extend(["--session-root", str(root.resolve())])
     settings = {"command": executable, "args": values}
     if args.agent == "codex":
-        return ('# Add to ~/.codex/config.toml\n[mcp_servers.build-log]\ncommand = '
-                + json.dumps(executable) + "\nargs = " + json.dumps(values))
+        return ('# Add to ~/.codex/config.toml', '[mcp_servers.build-log]\ncommand = '
+                + json.dumps(executable, ensure_ascii=False) + "\nargs = " + json.dumps(values, ensure_ascii=False))
     destination = {"claude-code": ".mcp.json at your project root",
                    "gemini": ".gemini/settings.json", "cursor": ".cursor/mcp.json"}
-    return "# Merge into " + destination[args.agent] + "\n" + json.dumps({"mcpServers": {"build-log": settings}}, indent=2)
+    return "# Merge into " + destination[args.agent], json.dumps(
+        {"mcpServers": {"build-log": settings}}, indent=2, ensure_ascii=False)

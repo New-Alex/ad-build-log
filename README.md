@@ -4,15 +4,48 @@ A passing test can miss the bug. AD Build Log checks a change against the goal y
 
 ![One minute walkthrough of a local acceptance decision](https://raw.githubusercontent.com/New-Alex/ad-build-log/v1.0.0/docs/walkthrough.gif)
 
-## Try the zero bug
+## Install the beta
 
-Use Python 3.14 and Git in a virtual environment. Install from this checkout on Windows, macOS or Linux. Then switch to an empty demo directory outside the checkout. The package uses the standard library. See [installation and platform limits](docs/platform.md).
+Use **Python 3.14 or newer and Git** in a fresh virtual environment. Check `python --version` and `git --version` first. Once the beta tag is published, install it from GitHub.
 
 ```sh
-python -m pip install .
+python -m pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b3
+ad-build-log --version
 ```
 
-In the demo directory:
+Expect `1.2.0b3`. For a local candidate before publication, run `python -m pip install .` from its source directory instead. Keep the same environment active.
+
+## Connect your first agent
+
+Choose **Connect agent** in the header. Select Claude Code, Codex, Gemini CLI or Cursor and a role. Copy the local settings and check the connection. [Follow the illustrated first run](docs/agents.md#first-run).
+
+## Review changes in 1.2 beta 3
+
+- [Compare responses, screenshots and timings](docs/pairs.md) and export a local HTML draft.
+- [Repeat a client issue](docs/client-cases.md) using recorded events before and after an update.
+- [Track returns, discarded hypotheses and repair costs](docs/repairs.md) across cards.
+- [Review pilot results, limitations and upgrade instructions](docs/pilot.md).
+
+These tools describe evidence. They never accept a card or send a report.
+
+## Try the booking investigation · 1.2 beta
+
+A customer cancels a booking. The status test passes. Can a second customer reserve the same slot?
+
+From an empty folder outside the checkout run
+
+```sh
+ad-build-log booking demo --walkthrough
+ad-build-log panel --db demo.cards.sqlite
+```
+
+Open the printed URL and choose BOOK. The default addresses are http://127.0.0.1:8765 and http://localhost:8765. If the port is unavailable, add `--port 0` and open the new URL. Compare the three attempts in Investigate. The second customer's test fails on the partial fix and passes on the corrected version. Review the added test before accepting.
+
+[Investigation guide](docs/investigate.md) covers setup, local snapshots, repeat checks, chat claims, GitHub, Ruff, feedback and removal. The local demo needs no account or paid service. Back up your database before upgrading.
+
+## Try the zero bug
+
+Stop the previous server with Ctrl+C. With the same installation, run the following in a fresh demo directory. See [installation and platform limits](docs/platform.md).
 
 ```sh
 ad-build-log --version
@@ -71,6 +104,12 @@ These are deliberately adverse fixtures. They measure those cases only. They do 
 Run the suite with `ad-build-log traps run`. See the [reproducible comparison](traps/METHOD.md) for controls and raw results. The two comparison baselines, Claim only and Claim + suite, use synthetic agent reports. Their counts come from these fixtures. In the 20 scenarios, Build Log blocked acceptance by policy in all 20, with zero false approvals.
 
 ## Limits
+
+Two false approvals in 1.1.0 are fixed when the traceback preserves the cause. A pytest test could catch an import error and report an assertion failure. An application could also raise a subclass of ImportError. Either could make a broken test look like evidence of a fix.
+
+An unrecognized exception defined by the project, such as `class Oops(Exception)`, now requires manual review even when it comes from application code. Version 1.1.0 could count it as evidence. The panel cannot safely infer its inheritance from the report.
+
+**Known limitation.** A test can hide the original exception with `raise AssertionError("failed") from None`. The resulting report can look like a genuine assertion and falsely support acceptance. Inspect exception handlers in unfamiliar tests and verify the behavior with an independent example before accepting.
 
 * Run checks only in repositories you trust. A separate process group does not sandbox code. A POSIX descendant that creates its own session can escape the group.
 * The panel binds to IPv4 loopback. One working tree can run one check at a time. Independent checkouts can run concurrently.

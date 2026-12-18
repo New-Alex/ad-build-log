@@ -6,7 +6,7 @@ import unittest
 import card_guidance
 import project_setup
 import proof_changes
-import test_runners
+import runner_results
 from decimal import Decimal
 import proof_checks
 
@@ -93,9 +93,9 @@ class ProjectSetupTests(unittest.TestCase):
             (repo / "progress_test.go").touch()
             (repo / "tests").mkdir()
             (repo / "tests" / "progress.rs").touch()
-            result, = test_runners.go("\n".join(go_result), repo, repo).values()
+            result, = runner_results.go("\n".join(go_result), repo, repo).values()
             self.assertEqual((result["status"], result["location"]), ("FAIL", "progress_test.go:7"))
-            result, = test_runners.rust("\n".join(cargo_result), repo, repo).values()
+            result, = runner_results.rust("\n".join(cargo_result), repo, repo).values()
             self.assertEqual((result["status"], result["location"]), ("FAIL", "tests/progress.rs:3"))
 
     def test_weakened_assertion_is_scoped_to_the_selected_test(self):

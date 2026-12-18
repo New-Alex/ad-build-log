@@ -38,10 +38,23 @@ jobs:
       - name: Check installed command
         run: ad-build-log --version
         working-directory: ${{ runner.temp }}
+      - name: Run the installed booking sample
+        run: ad-build-log booking booking-demo --walkthrough
+        working-directory: ${{ runner.temp }}
+      - name: Load the released migration fixture
+        uses: actions/checkout@v4
+        with:
+          repository: New-Alex/ad-build-log
+          ref: ebf9c1405d963ec1c341162a108458ddba8daec2
+          path: .migration-v100
+          persist-credentials: false
       - name: Core and available practice projects
         env:
+          ADBL_TEST_V100_SOURCE: ${{ github.workspace }}/.migration-v100
           ADBL_PRACTICE: "1"
         run: python -B -m unittest discover -s core -v
+      - name: Open pilot controls
+        run: python -B tools/pilot.py
       - name: Panel
         run: python -B -m unittest discover -s panel -v
       - name: Acceptance traps

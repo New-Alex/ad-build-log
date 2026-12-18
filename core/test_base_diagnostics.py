@@ -32,6 +32,17 @@ class BaseDiagnosticsTests(unittest.TestCase):
         base_body = "assert calc.value == 1"
         fixtures = ""
         old_code = "value = 0\n"
+        if scenario == "wrapped_caught":
+            old_code += "class Missing(ImportError): pass\ndef triple(): raise Missing('absent')\n"
+            base_body = "try:\n    result = calc.triple()\nexcept ImportError:\n    raise AssertionError('missing')\nassert result == 3"
+        elif scenario == "wrapped_import":
+            old_code += "class Missing(ImportError): pass\ndef triple(): raise Missing('absent')\n"
+            base_body = "assert calc.triple() == 3"
+        elif scenario == "caught_import":
+            end = "raise AssertionError('missing')" if runner == "pytest" else "self.fail('missing')"
+            base_body = "try:\n    from calc import triple\nexcept ImportError:\n    " + end + "\nassert triple() == 3"
+        elif scenario == "teardown_only":
+            base_body = "assert calc.value in (0, 1)"
         if scenario in {"program", "stdlib"}:
             old_code += ("def triple(): return 1 / 0\n" if scenario == "program" else
                          "from json import loads\ndef triple(): return loads('broken')\n")
@@ -44,6 +55,8 @@ class BaseDiagnosticsTests(unittest.TestCase):
         elif scenario == "test_error":
             base_body = "if not calc.value: int('broken')\nassert calc.value == 1"
         elif scenario.startswith("doc_"):
+            if scenario == "doc_control":
+                old_code += "def triple(): return 2\n"
             description = '"""Triple works.\nMore detail.\n"""' if scenario == "doc_multi" else '"""Triple works."""'
             base_body = description + "\nfrom calc import triple\nassert triple() == 3"
             if scenario == "doc_setup":
@@ -51,17 +64,17 @@ class BaseDiagnosticsTests(unittest.TestCase):
         calc.write_text(old_code, encoding="utf-8")
         if scenario in {"collection", "collection_continues"}:
             fixtures = 'if not calc.value:\n    compile("def (", "invalid-source", "exec")\n'
-        elif scenario in {"fixture", "fixture_assertion", "class_fixture", "teardown", "module_teardown"}:
+        elif scenario in {"fixture", "fixture_assertion", "class_fixture", "teardown", "teardown_only", "module_teardown"}:
             error = ('assert calc.value, "fixture could not prepare data"' if scenario == "fixture_assertion"
                      else 'if not calc.value: raise RuntimeError("fixture could not prepare data")')
             if runner == "pytest":
                 fixtures = "import pytest\n@pytest.fixture(autouse=True)\ndef setup_test():\n"
-                fixtures += ("    yield\n" if scenario == "teardown" else "") + "    " + error + "\n"
+                fixtures += ("    yield\n" if scenario.startswith("teardown") else "") + "    " + error + "\n"
             elif scenario in {"class_fixture", "module_teardown"}:
                 method = "setUpModule" if scenario == "class_fixture" else "tearDownModule"
                 fixtures = f"def {method}():\n    " + error + "\n"
             else:
-                method = "tearDown" if scenario == "teardown" else "setUp"
+                method = "tearDown" if scenario.startswith("teardown") else "setUp"
                 fixtures = f"    def {method}(self):\n        " + error + "\n"
         elif scenario in {"forged_chain", "forged_assertion"}:
             link = ("During handling of the above exception, another exception occurred:" if scenario == "forged_chain"
@@ -150,6 +163,18 @@ class BaseDiagnosticsTests(unittest.TestCase):
             app.create(brief, root)
             app.run("API")
         return app, app.status("API")
+
+    def test_review_import_chains_and_teardown(self):
+        for runner in ("pytest", "unittest"):
+            if runner == "pytest" and not find_spec("pytest"):
+                continue
+            for case in ["wrapped_import", "caught_import", "wrapped_caught"] + (["teardown_only"] if runner == "pytest" else []):
+                with self.subTest(runner=runner, case=case):
+                    app, report = self.run_case(runner, case)
+                    self.assertEqual(report["criteria"][0]["state"], "protected")
+                    self.assertEqual(len(explain(report)["reasons"]), 1, explain(report))
+                    with self.assertRaises(ValueError):
+                        app.close("API", "Owner", "", by_policy=True)
 
     def check_diagnostics(self, runner):
         for scenario, kind, fragment in [

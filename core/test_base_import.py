@@ -7,7 +7,7 @@ import unittest
 
 from acceptance import Acceptance
 from card_guidance import explain
-from test_diagnostics import base_import_review
+from runner_diagnostics import base_import_review
 
 
 class BaseImportTests(unittest.TestCase):

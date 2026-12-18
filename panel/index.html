@@ -8,10 +8,46 @@
   <link rel="stylesheet" href="/workspace.css">
   <script src="/app.js" defer></script>
   <script src="/workspace.js" defer></script>
+  <script src="/investigation.js" defer></script>
 </head>
 <body>
-  <header class="bar"><strong>AD Build Log</strong><div class="actions"><button id="adapter" type="button">Adapter · disabled</button><button id="review-stats" type="button">Manual review reasons</button>
+  <header class="bar"><strong>AD Build Log</strong><div class="actions">
+    <button id="mcp-open" type="button" disabled>Connect agent</button>
+    <button id="adapter" type="button">Adapter · disabled</button><button id="review-stats" type="button">Manual review reasons</button>
     <button id="theme" type="button">Light theme</button><button id="new-project" type="button">New project</button><button id="manual-card" type="button">JSON brief</button><button id="cost-stats" type="button">Cost of verified results</button></div></header>
+  <dialog id="mcp-setup" aria-labelledby="mcp-title">
+    <form method="dialog" class="queue"><h2 id="mcp-title">Connect an agent via MCP</h2><button>Close</button></form>
+    <p>Keep your usual client and model. This guide connects it to all cards in this database. No API key needed here.</p>
+    <div id="mcp-choices">
+      <label>Client<select id="mcp-client">
+        <option value="claude-code">Claude Code</option><option value="codex">Codex</option>
+        <option value="gemini">Gemini CLI</option><option value="cursor">Cursor</option>
+      </select></label>
+      <label>Role<select id="mcp-role">
+        <option value="executor">Executor · implement</option><option value="reviewer">Reviewer · check</option>
+        <option value="arbiter">Arbiter · resolve disagreements</option>
+      </select></label>
+    </div>
+    <p id="mcp-step" role="status"></p>
+    <section id="mcp-config">
+      <h3>1. Copy the settings</h3>
+      <p id="mcp-target"></p>
+      <p id="mcp-scope"></p>
+      <textarea id="mcp-snippet" rows="6" aria-label="MCP settings" readonly spellcheck="false"></textarea>
+      <p>Keep existing servers. Merge only the build-log entry if the file already exists. Keep local paths out of Git.</p>
+      <button id="mcp-copy" disabled>Copy settings</button>
+    </section>
+    <section id="mcp-verify" hidden>
+      <h3>2. Start the client and verify</h3>
+      <p id="mcp-hint"></p>
+      <p>Approve only a trusted server. Ask the client to list open Build Log cards. The client may charge for a model request.</p>
+      <p>Roles describe the work. They do not limit shell access. MCP can run configured checks but cannot accept cards.</p>
+      <button id="mcp-refresh">Check connection</button>
+      <div id="mcp-list" aria-live="polite"></div>
+    </section>
+    <p id="mcp-alert" role="alert"></p>
+    <div class="actions"><button id="mcp-next">Next · verify connection</button></div>
+  </dialog>
   <div class="layout">
     <aside>
       <div class="queue"><h1>Cards</h1><button id="new" type="button">New card</button></div>
@@ -25,6 +61,59 @@
           <p id="identity"></p>
           <h2 id="goal"></h2>
           <p id="status"></p>
+          <details id="investigate">
+            <summary>Investigate · compare checks and review changes</summary>
+            <div class="invest-body">
+              <div id="invest-summary"></div>
+              <p id="invest-note" role="status"></p>
+              <div class="actions">
+                <button id="invest-refresh">Refresh</button>
+                <button id="invest-replay">Repeat trusted check</button>
+                <button id="invest-copy">Copy handoff</button>
+                <button id="invest-feedback">Preview feedback</button>
+              </div>
+              <pre id="invest-preview" hidden></pre>
+              <details>
+                <summary>Project repairs and cost</summary>
+                <p>Use one reference per event on this card. Reusing it updates the entry. Void removes it from totals.</p>
+                <label>Event <select id="repair-event"><option>return</option><option>rejected</option><option>repair</option><option>void</option></select></label>
+                <label>Reference <input id="repair-ref" maxlength="100"></label>
+                <label>Reason <input id="repair-reason" maxlength="120"></label>
+                <label>Finished run number for a repair (optional) <input type="number" min="1" id="repair-run"></label>
+                <button id="repair-save">Record on card</button>
+                <button id="repair-show">Show project totals</button>
+                <button id="repair-copy">Copy project totals</button>
+                <p>Same checkout only. Prices can be missing. Check reasons for private information before sharing.</p>
+                <pre id="repair-summary" aria-live="polite"></pre>
+              </details>
+              <div class="invest-grid">
+                <div>
+                  <h3>Outcomes</h3><div id="invest-outcomes"></div>
+                  <h3>Findings</h3>
+                  <label><input type="checkbox" id="only-new" checked> Hide baseline findings</label>
+                  <div id="invest-findings"></div>
+                </div>
+                <div>
+                  <h3>Checks by revision</h3><div id="invest-attempts"></div>
+                  <details><summary>Import a claim, a report or a GitHub link</summary>
+                    <label>Source <input id="invest-source" value="ChatGPT" maxlength="120"></label>
+                    <label>Claim, report JSON or GitHub issue / pull URL
+                      <textarea id="invest-input" rows="3" maxlength="220000"></textarea>
+                    </label>
+                    <label>Related test <select id="invest-test"></select></label>
+                    <button id="invest-import">Import for review</button>
+                  </details>
+                  <h3>Saved evidence</h3>
+                  <label>Snapshot name <input id="invest-name" maxlength="100" placeholder="After first change"></label>
+                  <button id="invest-save">Save local diff</button>
+                  <label><input id="invest-watch" type="checkbox"> Save changes at observed turn boundaries while open</label>
+                  <p>Includes changed and untracked code. Review private files before saving.</p>
+                  <div id="invest-history"></div>
+                </div>
+              </div>
+              <section id="invest-detail" aria-label="Saved evidence"></section>
+            </div>
+          </details>
           <p id="risk-status" hidden></p>
           <p id="budget-status" role="status" hidden></p>
           <div class="actions">
@@ -105,6 +194,9 @@
       <label>Budget in USD (optional)<input id="guided-budget" type="number" min="0.01" step="0.01"></label>
       <button id="suggest-tests" type="button">Find tests</button>
       <p id="test-suggestions" role="status"></p>
+      <p>Before choosing tests, write one outcome per person. Who else sees the change?
+        What should stay the same? What happens if you repeat it?</p>
+      <button id="split-goal" type="button">Use each goal line as an outcome</button>
       <div id="guided-criteria"></div>
       <button id="add-criterion" type="button">Add criterion</button>
       <p role="alert" class="dialog-error" hidden></p>

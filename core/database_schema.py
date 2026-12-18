@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS decision_review_reasons (
 
 def initialize(db, timestamp):
     db.execute("PRAGMA journal_mode=WAL")
-    migrations = (initial, unified_usage, per_turn_history, card_risk, card_budget, card_guidance, collaboration.migrate, panel_feed.migrate, history_chain.migrate, orchestrators.migrate)
+    migrations = (initial, unified_usage, per_turn_history, card_risk, card_budget, card_guidance, collaboration.migrate, panel_feed.migrate, history_chain.migrate, orchestrators.migrate, investigations)
     while True:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -142,6 +142,14 @@ def initialize(db, timestamp):
                 raise ValueError(f"Database schema {version} is newer than this application")
             migrations[version](db, timestamp)
             db.execute(f"PRAGMA user_version={version + 1}")
+
+
+def investigations(db, timestamp):
+    db.execute("""CREATE TABLE observations (
+        id INTEGER PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL,
+        created TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(task,kind,fingerprint,digest)
+    )""")
 
 
 def initial(db, timestamp):

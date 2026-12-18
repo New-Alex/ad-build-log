@@ -17,7 +17,7 @@ import risk
 import budget
 import openrouter_usage
 import database_schema
-from test_diagnostics import base_diagnostic_review
+from runner_diagnostics import base_diagnostic_review
 import collaboration
 import proof_checks as test_proof
 import base_check
@@ -178,7 +178,7 @@ class Acceptance:
     def interrupted(pid):
         return pid is None or not process_alive(pid)
 
-    def prepare(self, task_id):
+    def prepare(self, task_id, *, repeat=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             task = self.task(task_id)
@@ -193,6 +193,9 @@ class Acceptance:
                     raise ValueError(f"A check is already running · attempt {blocker['id']}")
                 raise ValueError(f"Stop not confirmed · resolve attempt {blocker['id']} first")
             before, head, records = fingerprint_details(repo, check)
+            if repeat is not None:
+                from investigation import validate_repeat
+                validate_repeat(self, task_id, repeat, records, check)
             self.remember_manifest(before, head, check, records)
             attempt = self.db.execute(
                 """INSERT INTO attempts(task,started,status,before,argv,cwd)
@@ -411,6 +414,7 @@ class Acceptance:
             changed_since = []
             legacy_base_review = False
             if row["pending_test"]:
+                proof = None
                 reason = "Test not written yet"
             elif proof is not None:
                 proof["details"] = json.loads(proof["details"])

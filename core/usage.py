@@ -20,7 +20,12 @@ def read_prices(config_path, executor):
         config = json.loads(Path(config_path).read_text(encoding="utf-8-sig"), parse_float=Decimal)
     except (OSError, ValueError) as error:
         return None, f"config not readable: {error}"
-    raw = (config.get("executors") or {}).get(executor, {}).get("prices")
+    if not isinstance(config, dict) or not isinstance(config.get("executors", {}), dict):
+        return None, "invalid prices"
+    entry = config.get("executors", {}).get(executor, {})
+    if not isinstance(entry, dict):
+        return None, "invalid prices"
+    raw = entry.get("prices")
     if raw is None:
         return None, "no prices"
     if not isinstance(raw, dict) or any(key not in PRICE_KEYS for key in raw):

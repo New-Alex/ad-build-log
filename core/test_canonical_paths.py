@@ -7,7 +7,7 @@ from xml.etree.ElementTree import Element
 
 import check_evidence
 import junit_report
-from test_runners import location
+from runner_results import location
 
 
 class CanonicalPathTests(unittest.TestCase):

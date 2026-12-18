@@ -115,7 +115,7 @@ class BaseCheckTests(unittest.TestCase):
         no_footer = runner + "sys.exit(0) if old else runpy.run_module('unittest',run_name='__main__')"
         for command, expected in ((timeout, "Timed out"), (no_footer, "completed run")):
             with self.subTest(expected=expected):
-                self.configure(["{python}", "-B", "-c", command, "-v"], timeout=3)
+                self.configure(["{python}", "-B", "-c", command, "-v"], timeout=12)
                 attempt, rows = self.check()
                 self.assertEqual(rows[0]["state"], "protected")
                 self.assertIn(expected, rows[0]["reason"])

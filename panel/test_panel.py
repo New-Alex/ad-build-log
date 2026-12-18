@@ -51,6 +51,53 @@ class PanelTests(unittest.TestCase):
         self.token = self.get("/api/session")["token"]
         self.post("/api/tasks", {"brief": self.brief})
 
+    def test_mcp_setup(self):
+        import tomllib
+        route = "/api/mcp-setup"
+        data = dict(action="preview", agent="codex", role="executor")
+        self.post(route, data, headers={}, code=403)
+        self.post(route, dict(data, role="owner"), code=400)
+        self.post(route, dict(data, agent="other"), code=400)
+        self.post(route, dict(data, db="other.sqlite"), code=400)
+        self.assertIn("mcp-open", self.get("/"))
+        self.assertEqual(self.post(route, {"action":"connections"}), [])
+        for client in ("codex", "claude-code", "gemini", "cursor"):
+            result = self.post(route, dict(data, agent=client))
+            snippet = result["snippet"]
+            if client == "codex":
+                settings = tomllib.loads(snippet)["mcp_servers"]["build-log"]
+            else:
+                settings = json.loads(snippet)["mcpServers"]["build-log"]
+            self.assertIn(str(self.db.resolve()), settings["args"])
+            self.assertIn("-P", settings["args"])
+            self.assertIn("executor", settings["args"])
+
+    def test_localhost_origin(self):
+        host = f"localhost:{self.server.server_port}"
+        origin = "http://" + host
+        self.assertIn("AD Build Log", self.request("GET","/",headers={"Host":host}))
+        headers = {"Host":host, "Origin":origin, "X-CSRF-Token":self.token, "Content-Type":"application/json"}
+        route = "/api/mcp-setup"
+        data = {"action":"connections"}
+        self.assertEqual(self.post(route,data,headers=headers),[])
+        for change in ({"Host":self.server.host}, {"Origin":self.server.origin},
+                       {"Host":host+".example"}, {"Origin":"null"}, {"X-CSRF-Token":""},
+                       {"Sec-Fetch-Site":"cross-site"}, {"Host":"localhost:1"}):
+            self.post(route,data,headers={**headers,**change},code=403)
+
+    def test_investigation_route(self):
+        self.assertIn("investigate", self.get("/"))
+        self.assertIn("invest-feedback", self.get("/investigation.js"))
+        route = "/api/investigate"
+        data = {"task": "T-1", "action": "import", "payload": {"source": "ChatGPT", "message": "Try zero"}}
+        self.post(route, data, headers={}, code=403)
+        saved = self.post(route, data)
+        self.assertEqual(saved["findings"][-1]["message"], "Try zero")
+        self.assertEqual(saved["observations"], self.post(route, data)["observations"])
+        self.post("/api/check", {"task": "T-1", "attempt": 99}, code=400)
+        self.post(route, {"task": "T-1", "action": "replay", "trusted": True}, code=400)
+        self.post(route, {"task": "T-1", "action": "snapshot", "expected": "other"}, code=400)
+
     def configure(self, argv, timeout=15):
         self.config.write_text(json.dumps({"checks": {"progress": {
             "version": "1", "argv": argv, "cwd": ".", "timeout": timeout,

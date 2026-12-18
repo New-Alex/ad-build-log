@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from xml.etree import ElementTree
 
-from test_diagnostics import FRAME, TRACEBACK, classify_failure, diagnostic, exception_head, unittest_exception
+from runner_diagnostics import FRAME, TRACEBACK, classify_failure, diagnostic, exception_head, unittest_exception
 
 
 MAX_REPORT_BYTES = 20_000_000
@@ -227,10 +227,10 @@ def collection_issue(cases):
 def teardown_duplicates(cases):
     count = 0
     for rows in cases.values():
-        names_with_call = {row.get("name") for row in rows if row.find("error") is None}
+        # A successful call followed by a teardown error can share one XML row.
         for row in rows:
             error = row.find("error")
-            if (error is not None and row.get("name") in names_with_call
+            if (error is not None
                     and (fixture := PYTEST_FIXTURE.fullmatch(error.get("message", ""))) and fixture[1] == "teardown"):
                 count += 1
     return count
@@ -340,6 +340,20 @@ def case_details(case, cwd, repo, known_files, *, test_files=()):
         if location:
             details["location"] = location
             break
+    if status == "FAIL":
+        # A test can catch an import failure and call fail(). Inspect only
+        # pytest traceback sections before a chain separator, never stdout.
+        sections = re.split(r"(?m)^(?:During handling of the above exception, another exception occurred:|"
+                            r"The above exception was the direct cause of the following exception:)\s*$", trace)
+        for section in sections[:-1]:
+            headers = [exception_head(line[1:]) for line in section.splitlines() if line.startswith("E ")]
+            head = next((h for h in headers if h), None)
+            frames = TRACE_LOCATION.findall(section)
+            last = local_location(*frames[-1], cwd, repo, known_files) if frames else None
+            verdict = classify_failure("ERROR", head, last, test_files=test_files)
+            if not verdict.get("classification"):
+                details.update(verdict or diagnostic(head, "test"))
+                break
     if "diagnostic" not in details:
         module = reported_module(case.get("classname", ""), cwd, repo, known_files)
         details.update(pytest_failure(status, details["message"], details.get("location"), module, test_files,

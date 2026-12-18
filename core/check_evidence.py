@@ -18,8 +18,8 @@ from itertools import batched
 from datetime import datetime, timezone
 from process_tree import run_command
 import junit_report
-import test_runners
-from test_diagnostics import base_diagnostic_review, classify_failure, diagnostic, unittest_sections
+import runner_results
+from runner_diagnostics import base_diagnostic_review, classify_failure, diagnostic, unittest_sections
 
 
 STATES = {
@@ -372,7 +372,7 @@ def validate_check(raw, repo):
              "cwd": str(cwd), "timeout": timeout}
     runner = raw.get("runner")
     if runner is not None:
-        if runner not in test_runners.RUNNERS or raw.get("report") != test_runners.REPORTS.get(runner):
+        if runner not in runner_results.RUNNERS or raw.get("report") != runner_results.REPORTS.get(runner):
             raise ValueError("runner and report do not match")
         check["runner"] = runner
     if "report" in raw:
@@ -456,7 +456,7 @@ def unittest_evidence(results, test):
 def read_test_results(check, repo, sources, report, exit_code, *, include_message=False, test_files=()):
     if check.get("runner") in {"jest", "go", "rust"}:
         try:
-            return test_runners.read(check, repo, sources, report, exit_code)
+            return runner_results.read(check, repo, sources, report, exit_code)
         except (KeyError, TypeError) as exc:
             raise ValueError("Invalid test runner report") from exc
     if report is None:

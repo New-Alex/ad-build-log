@@ -1,6 +1,8 @@
 """Loopback-only browser entry point for AD Build Log."""
 
 import argparse
+import errno
+import socket
 from contextlib import closing
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,12 +34,17 @@ import review_variants
 import work_api
 
 
-STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+STATIC = {"/investigation.js": ("investigation.js", "text/javascript"),
+          "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"),
           "/workspace.css": ("workspace.css", "text/css"), "/workspace.js": ("workspace.js", "text/javascript")}
 INPUT_ERROR = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, subprocess.CalledProcessError)
 MAX_LOG = 250_000
 MAX_REJECT_BODY = 1_000_000
+
+
+class PortUnavailable(OSError):
+    pass
 
 
 class Panel(ThreadingHTTPServer):
@@ -58,6 +65,17 @@ class Panel(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Request)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            super().server_bind()
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EADDRINUSE) or getattr(error, "winerror", None) in (10013, 10048):
+                raise PortUnavailable from error
+            raise
 
     def server_close(self):
         self.follow_shutdown.set()
@@ -86,11 +104,11 @@ class Panel(ThreadingHTTPServer):
             except Exception as error:
                 log_follow.stop(app, task, run, str(error), owner=owner)
 
-    def start_check(self, app, task):
+    def start_check(self, app, task, repeat=None):
         with self.check_lock:
             if self.follow_shutdown.is_set():
                 raise ValueError("The panel is shutting down")
-            prepared = app.prepare(task)
+            prepared = app.prepare(task, repeat=repeat)
             worker = threading.Thread(target=self.run_check, args=(prepared,), daemon=False)
             self.check_workers.add(worker)
             try:
@@ -160,8 +178,10 @@ class Request(BaseHTTPRequestHandler):
 
     def allowed(self, modifying):
         origin = self.headers.get_all("Origin", [])
-        return (self.headers.get_all("Host") == [self.server.host]
-                and origin in ([self.server.origin], [] if not modifying else [self.server.origin])
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0] not in (self.server.host, f"localhost:{self.server.server_port}"):
+            return False
+        return ((origin == ["http://" + hosts[0]] or (not origin and not modifying))
                 and self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
                 and (not modifying or secrets.compare_digest(
                     self.headers.get("X-CSRF-Token", "").encode("utf-8"), self.server.token.encode("ascii")
@@ -345,6 +365,19 @@ class Request(BaseHTTPRequestHandler):
         data = json.loads(body, parse_float=Decimal)
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
+        if path == "/api/mcp-setup":
+            import mcp_server
+            if data.get("action") == "connections":
+                return [{"client": row["client"], "role": row["role"], "last_seen": row["last_seen"],
+                         "connected": row["connected"]} for row in mcp_server.connections(app.db)]
+            if data.get("action") != "preview" or set(data) != {"action", "agent", "role"}:
+                raise ValueError("Expected a client and role")
+            return mcp_server.setup_preview(self.server.database, data["agent"], data["role"])
+        if path == "/api/investigate":
+            import investigation
+            if data.get("action") == "replay":
+                raise ValueError("Use the card check window for local checks")
+            return investigation.action(app, data)
         if path == "/api/adapter":
             import orchestrators
             if data["action"] == "confirm":
@@ -378,7 +411,7 @@ class Request(BaseHTTPRequestHandler):
             brief = {**brief, "config": str(self.server.config)}
             return {"id": app.create(brief, self.server.config.parent)}
         if path == "/api/check":
-            return {"attempt": self.server.start_check(app, data["task"])}
+            return {"attempt": self.server.start_check(app, data["task"], data.get("attempt"))}
         if path == "/api/close":
             manual = data.get("manual", [])
             if not isinstance(manual, list) or any(not isinstance(item, str) for item in manual):
@@ -418,7 +451,14 @@ def main(argv=None, prog=None):
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
-    with Panel(args.port, args.db, args.config) as server:
+    if not 0 <= args.port <= 65535:
+        parser.error("Choose a port between 0 and 65535")
+    try:
+        panel = Panel(args.port, args.db, args.config)
+    except PortUnavailable:
+        parser.error(f"Port {args.port} is in use or unavailable. Retry with --port 0 "
+                     "to choose a free port, then open the printed URL.")
+    with panel as server:
         print(server.origin, flush=True)
         if args.open:
             import webbrowser
@@ -430,4 +470,4 @@ def main(argv=None, prog=None):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

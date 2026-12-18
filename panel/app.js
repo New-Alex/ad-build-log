@@ -1,6 +1,80 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+
+(() => {
+  const modal = $("mcp-setup"), client = $("mcp-client"), role = $("mcp-role");
+  const snippet = $("mcp-snippet"), next = $("mcp-next"), copy = $("mcp-copy");
+  const alert = text => { $("mcp-alert").textContent = text; };
+  const hints = {
+    "claude-code": "Start Claude Code in the project and open /mcp.",
+    codex: "Restart Codex and check the MCP servers in settings or run codex mcp list.",
+    gemini: "Start Gemini CLI in the project and open /mcp.",
+    cursor: "Reopen the project in Cursor and check Tools & MCP in settings."
+  };
+  let request = 0;
+  function step(verify) {
+    $("mcp-config").hidden = verify;
+    $("mcp-verify").hidden = !verify;
+    next.textContent = verify ? "Back to settings" : "Next · verify connection";
+    $("mcp-step").textContent = verify ? "Step 2 of 2" : "Step 1 of 2";
+    $("mcp-list").replaceChildren();
+    alert("");
+  }
+  async function preview() {
+    const ticket = ++request;
+    step(false);
+    snippet.value = "";
+    copy.disabled = next.disabled = true;
+    $("mcp-target").textContent = "Preparing settings…";
+    $("mcp-scope").textContent = client.value === "codex" ?
+      "User settings apply across projects. Only connect a database you trust." :
+      "Use the project root. Adding a file may require fresh evidence on an existing card.";
+    $("mcp-hint").textContent = hints[client.value];
+    try {
+      const data = await api("mcp-setup", {}, {action:"preview", agent:client.value, role:role.value});
+      if (ticket !== request) return;
+      $("mcp-target").textContent = data.destination + " · " + data.format;
+      snippet.value = data.snippet;
+      copy.textContent = "Copy " + data.format;
+      copy.disabled = next.disabled = false;
+    } catch (e) {
+      if (ticket === request) { $("mcp-target").textContent = ""; alert(e.message); }
+    }
+  }
+  async function check() {
+    const ticket = ++request, host = $("mcp-list");
+    host.textContent = "Checking this database…";
+    try {
+      const rows = await api("mcp-setup", {}, {action:"connections"});
+      if (ticket !== request) return;
+      const active = rows.filter(r => r.connected);
+      host.replaceChildren(node("strong", active.length ? "Active MCP servers for this database" :
+        "No active connection. Check the file location, restart the client and retry."));
+      if (active.length) host.append(node("p", "Match the reported client name and role. Other sessions can appear here."));
+      for (const row of [...active, ...rows.filter(r => !r.connected).slice(0, 3)]) {
+        host.append(node("p", [row.connected ? "Active" : "Previous", row.client, row.role, row.last_seen].join(" · ")));
+      }
+    } catch (e) { if (ticket === request) host.textContent = e.message; }
+  }
+  $("mcp-open").onclick = () => { modal.showModal(); preview(); };
+  client.onchange = role.onchange = preview;
+  modal.onclose = () => { request++; snippet.value = ""; };
+  copy.onclick = async () => {
+    const ticket = request;
+    try {
+      await navigator.clipboard.writeText(snippet.value);
+      if (ticket === request) alert("Copied. Merge the settings, then continue.");
+    } catch {
+      if (ticket === request) { snippet.select(); alert("Copy the selected text manually."); }
+    }
+  };
+  next.onclick = () => {
+    if ($("mcp-verify").hidden) { step(true); $("mcp-refresh").focus(); check(); }
+    else { request++; step(false); copy.focus(); }
+  };
+  $("mcp-refresh").onclick = check;
+})();
 const tabs = [...document.querySelectorAll("[data-tab]")];
 const statuses = {
   running: "Running", completed: "Finished", timeout: "Timed out",
@@ -100,6 +174,7 @@ async function refresh() {
   const current = await api("task", {task: id});
   if (selected !== id || revision !== refreshRevision) return;
   report = current;
+  document.dispatchEvent(new Event("cardloaded"));
   $("empty").hidden = true;
   $("card").hidden = false;
   const latest = current.attempts.at(-1);
@@ -873,6 +948,7 @@ submit("summary-form", async () => {
 
 async function initialize() {
   token = (await api("session")).token;
+  $("mcp-open").disabled = false;
   await adapterState();
   setInterval(() => perform(() => adapterState(true)), 4000);
   await taskList();

@@ -60,6 +60,10 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(report["attempts"][-1]["exit_code"], 1)
         self.assertEqual(report["criteria"][0]["state"], "confirmed")
         self.assertFalse(report["risk"]["ready"])
+        from investigation import view
+        investigation = view(self.app, report)
+        self.assertFalse(investigation["clean"])
+        self.assertTrue(any(row["rule"] == "suite" for row in investigation["findings"]))
         self.assertEqual(report["risk"]["run_failures"], [
             "tests.test_progress.ProgressLabelTests.test_zero_is_not_missing"
         ])

@@ -37,7 +37,7 @@ packages = ["ad_build_log", "ad_build_log.core", "ad_build_log.core.adapters", "
 
 [tool.setuptools.package-data]
 "ad_build_log.traps" = ["*.md", "*.json"]
-"ad_build_log.panel" = ["index.html", "app.js", "style.css", "workspace.js", "workspace.css"]
+"ad_build_log.panel" = ["index.html", "app.js", "style.css", "workspace.js", "workspace.css", "investigation.js"]
 "ad_build_log.example" = ["README.md", "tests/*.py"]
 
 [tool.setuptools.dynamic]

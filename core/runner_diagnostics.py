@@ -2,6 +2,7 @@
 
 from pathlib import PurePosixPath
 import re
+import builtins
 
 
 IMPORT_ERROR = re.compile(r"^(?:builtins\.)?(?:ModuleNotFoundError|ImportError)(?::.*)?$")
@@ -32,7 +33,7 @@ def classify_failure(status, message, location, test_module=None, *, assertion=F
     kind = head.partition(":")[0].rsplit(".", 1)[-1] if head else ""
     if import_exception(head) or kind in {"SyntaxError", "IndentationError", "TabError"}:
         return diagnostic(head, "test")
-    if assertion or kind == "AssertionError":
+    if assertion or (head and head.partition(":")[0] in {"AssertionError", "builtins.AssertionError"}):
         return {"classification": "assertion"}
     if head and location:
         path = PurePosixPath(location.rsplit(":", 1)[0])
@@ -41,6 +42,14 @@ def classify_failure(status, message, location, test_module=None, *, assertion=F
                    or path.name.endswith("_test.py") or any(part in {"test", "tests", "testing"} for part in path.parts[:-1])
                    or path.as_posix() == module or path.as_posix().endswith("/" + module))
         if is_test:
+            return diagnostic(head, "test")
+        # A custom exception can inherit ImportError in a different module.
+        # Never import user code to resolve an unknown exception hierarchy.
+        qualified = head.partition(":")[0]
+        cls = getattr(builtins, kind, None)
+        if qualified not in {kind, "builtins." + kind, "json.decoder.JSONDecodeError", "json.JSONDecodeError"}:
+            return diagnostic(head, "test")
+        if kind != "JSONDecodeError" and not (isinstance(cls, type) and issubclass(cls, Exception)):
             return diagnostic(head, "test")
         return {"classification": "application"}
     return {}
