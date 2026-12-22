@@ -327,12 +327,16 @@ def pytest_failure(status, message, location, module, test_files, *, assertion_s
     return {}
 
 
-def case_details(case, cwd, repo, known_files, *, test_files=()):
+def case_details(case, cwd, repo, known_files, *, test_files=(), vitest=False):
     status, problem = case_problem(case)
     details = {"test": case.get("name"), "status": status}
     if problem is None:
         return details
     details["message"] = problem.get("message") or status
+    if vitest:
+        if status == "FAIL" and case.get("adbl-vitest-assertion") == "true":
+            details["classification"] = "assertion"
+        return details
     trace = problem.text or ""
     details.update(pytest_diagnostic(status, details["message"], trace))
     for filename, line in reversed(TRACE_LOCATION.findall(trace)):

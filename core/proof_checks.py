@@ -1,5 +1,6 @@
 """Run proof probes in an isolated copy and report criterion-specific observations."""
 import json
+import os
 from decimal import Decimal
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ from time import monotonic
 
 from check_evidence import (base_changes, baseline_files, configured_command, ignored_paths,
                             outside_repo, path_in_repo, read_json, read_test_results,
-                            remove_base, run_logged_check, test_lookup, worktree_paths)
+                            remove_base, run_logged_check, test_lookup, worktree_paths, write_links)
 import proof_changes
 from check_dependencies import installed_dependencies
 
@@ -76,7 +77,8 @@ class Incomplete(ValueError):
 
 
 class Probes:
-    def __init__(self, repo, check, files):
+    def __init__(self, repo, check, files, links=None):
+        self.links = links or {}
         self.repo, self.check, self.files = repo.resolve(), check, files
         self.relative_cwd = Path(check["cwd"]).resolve().relative_to(self.repo)
         self.known = set(files)
@@ -86,6 +88,7 @@ class Probes:
         for name, data in self.files.items():
             self.write(folder, name, data)
         installed_dependencies(self.check, self.repo, folder)
+        write_links(folder, self.links, [])
 
     @staticmethod
     def write(folder, name, data):
@@ -218,18 +221,21 @@ def inspect(repo, base, check, definitions, names, protected, current):
         changed = base_changes(repo, base) | untracked | marked
         guarded = set().union(*protected.values())
         tracked = files.union(guarded.intersection(ignored_paths(repo)))
-        snapshot = {}
+        snapshot, links = {}, {}
         for name in sorted(tracked):
             original = repo / name
             if original.is_symlink():
-                raise ValueError(f"Cannot safely copy a symbolic link: {name}")
+                if name in changed or name in guarded:
+                    raise ValueError(f"Cannot safely probe a changed or protected symbolic link: {name}")
+                links[name] = os.readlink(original)
+                continue
             path = path_in_repo(repo, name)
             if path.is_file():
                 snapshot[name] = path.read_bytes()
         baselines = baseline_files(repo, base, changed)
         pairs = {name: (baselines.get(name), snapshot.get(name)) for name in changed
                  if baselines.get(name) != snapshot.get(name)}
-        checks = Probes(repo, check, snapshot)
+        checks = Probes(repo, check, snapshot, links)
         return {row["id"]: checks.criterion(
             folder, row, pairs, names[row["test"]] | guarded, guarded, current[row["test"]]["status"]
         ) for row in definitions if row["test"]}

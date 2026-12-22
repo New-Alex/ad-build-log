@@ -18,6 +18,14 @@ Choose **New project**, enter your Git folder and select **Find check command**.
 
 You can also generate the configuration from the terminal with `ad-build-log init <repo>`. It recognizes unittest, pytest, Node's built-in runner, Vitest, Jest, Go and Rust. Install the project's own test tool first. The Jest and Vitest commands use the installed package through Node. On Windows, the Rust setup suggests the bundled LLD for an unconfigured MSVC project when that linker is present. A JSON brief still works if you start the panel with `--config`.
 
+### Selecting JavaScript tests and comparing Git links
+
+For Vitest, a test named `adds` inside two suites can be selected as `adds`, `outer > inner > adds`, `math.test.js::adds`, or `math.test.js::outer > inner > adds`. For Jest use the literal title or its reported full name, optionally prefixed by the file and `::` (for example `math.test.js::outer inner adds`). Node's built-in runner accepts the test title. Duplicate titles require disambiguation. A missing selector shows up to three suggestions. Suggestions never count as evidence.
+
+Vitest assertion evidence needs a matching assertion type, message and source frame in the named test. Hook failures, custom errors and failures that cannot be attributed safely need manual review.
+
+The base check recreates relative Git links inside the temporary tree. If link creation is denied, it writes the target text as Git does with symlinks disabled and lists the affected files in `base.links_as_text`. Absolute targets, escaping paths, cycles, protected link overlays and submodules block comparison. The working-tree fingerprint includes the link target.
+
 Try a practice repo with `ad-build-log example <new folder> --lang python`, or use `node`, `go` or `rust`. It starts on the buggy `main` branch. Switch to `fix` to check the corrected version. The example creates a database beside the repository.
 
 ### Check what a test can catch

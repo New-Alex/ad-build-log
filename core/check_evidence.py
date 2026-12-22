@@ -18,6 +18,7 @@ from itertools import batched
 from datetime import datetime, timezone
 from process_tree import run_command
 import junit_report
+import js_evidence
 import runner_results
 from runner_diagnostics import base_diagnostic_review, classify_failure, diagnostic, unittest_sections
 
@@ -126,7 +127,8 @@ def marked_changes(repo, marked, baselines):
     changed = set()
     for filename in marked:
         path = path_in_repo(repo, filename)
-        actual = path.read_bytes() if path.is_file() else None
+        actual = (os.fsencode(os.readlink(repo / filename)) if (repo / filename).is_symlink()
+                  else path.read_bytes() if path.is_file() else None)
         if actual != baselines[filename]:
             changed.add(filename)
     return changed
@@ -248,6 +250,8 @@ def named_test_paths(repo, files, names, baselines):
     for filename in files:
         if not can_contain_tests(filename):
             continue
+        if (repo / filename).is_symlink():
+            raise ValueError(f"Cannot use a symbolic link as a changed test source: {filename}")
         path = path_in_repo(repo, filename)
         baseline = baselines[filename] or b""
         current = path.read_bytes() if path.is_file() else b""
@@ -316,10 +320,15 @@ def fingerprint_from_paths(repo, check, head, files, ignored):
     # pytest loads these even when Git ignores them, so their content is part of what was checked.
     pytest_files = {name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES}
     records = []
+    links = {}
     for name in sorted(files | pytest_files):
         path = repo / name
         if path.is_symlink():
-            raise ValueError(f"Symbolic links are not supported: {name}")
+            if not path.parent.resolve().is_relative_to(repo):
+                raise ValueError(f"Path outside the repository: {name}")
+            links[name] = os.readlink(path)
+            records.append([name, hashlib.sha256(b"link\0" + os.fsencode(links[name])).hexdigest()])
+            continue
         if not path.resolve().is_relative_to(repo):
             raise ValueError(f"Path outside the repository: {name}")
         if path.is_dir():
@@ -329,6 +338,7 @@ def fingerprint_from_paths(repo, check, head, files, ignored):
         except FileNotFoundError:
             digest = None
         records.append([name, digest])
+    validate_links(links)
     digest = hashlib.sha256(
         json.dumps([head, check, records], ensure_ascii=True, sort_keys=True).encode("ascii")
     ).hexdigest()
@@ -490,10 +500,14 @@ def read_test_results(check, repo, sources, report, exit_code, *, include_messag
     cases, count = junit_report.read_report(report, with_count=True)
     if check.get("runner") in {"node", "vitest"}:
         cases = junit_report.relative_cases(cases, repo)
+        if check["runner"] == "vitest":
+            js_evidence.mark_assertions(cases, Path(check["cwd"]), repo.resolve())
     return cases, count
 
 
 def test_lookup(results, check, repo, known_files=None, test_files=()):
+    if check.get("runner") in {"node", "vitest", "jest"}:
+        return js_evidence.lookup(results, check["runner"], Path(check.get("cwd", repo)), repo)
     if check.get("report") == "junit":
         cwd = Path(check["cwd"])
         return lambda test: junit_report.evidence(results, test, cwd, repo, known_files, test_files=test_files)
@@ -599,7 +613,7 @@ def base_tree(repo, revision):
     for entry in git_paths(git(repo, "ls-tree", "-r", "-z", revision)):
         metadata, name = entry.split("\t", 1)
         mode, kind, _ = metadata.split(" ", 2)
-        if kind != "blob" or mode not in ("100644", "100755"):
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise ValueError(f"Unsupported file in the base revision: {name}")
         files[name] = mode
     return files
@@ -611,7 +625,8 @@ def base_overlay(repo, revision, tree, patterns, names):
     all_paths = files.union(tree, ignored)
     selected = set(protected_names(all_paths, patterns))
     selected.update(name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES)
-    candidates = {name for name in files.union(tree) - selected if names and can_contain_tests(name)}
+    candidates = {name for name in files.union(tree) - selected if names and can_contain_tests(name)
+                  and tree.get(name) != "120000" and not (repo / name).is_symlink()}
     changed = base_changes(repo, revision) | untracked | marked
     old = baseline_files(repo, revision, candidates.intersection(tree, changed))
     contents = {name: old.get(name) for name in candidates}
@@ -619,9 +634,9 @@ def base_overlay(repo, revision, tree, patterns, names):
         selected.update(paths)
     overlay = {}
     for name in sorted(selected):
+        if tree.get(name) == "120000" or (repo / name).is_symlink():
+            raise ValueError(f"Protected file is a symbolic link: {name}")
         path = path_in_repo(repo, name)
-        if (repo / name).is_symlink():
-            raise ValueError(f"Symbolic links are not supported: {name}")
         overlay[name] = path.read_bytes() if path.is_file() else None
     return overlay
 
@@ -643,7 +658,62 @@ def reserved_windows_name(part):
             or bool(re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)))
 
 
-def materialize_base(repo, revision, directory, tree, overlay):
+def validate_links(links):
+    """Resolve virtual Git paths component by component, before creating any links."""
+    targets = {os.path.normcase(name): target for name, target in links.items()}
+    resolved = {}
+    for name, target in links.items():
+        if any(os.path.normcase(parent.as_posix()) in targets for parent in Path(name).parents):
+            raise ValueError(f"Symbolic link inside another link: {name}")
+        parts = name.split("/")[:-1]
+        pending = target.split("/")[::-1]
+        seen = {os.path.normcase(name)}
+        while pending:
+            part = pending.pop()
+            if not part or "\\" in part or ":" in part or "\0" in part or part.lower() == ".git" or (
+                    os.name == "nt" and part not in (".", "..") and reserved_windows_name(part)):
+                raise ValueError(f"Unsafe symbolic link target: {name}")
+            if part == ".":
+                continue
+            if part == "..":
+                if not parts:
+                    raise ValueError(f"Symbolic link outside the repository: {name}")
+                parts.pop()
+                continue
+            key = os.path.normcase("/".join([*parts, part]))
+            if key in targets:
+                if key in seen:
+                    raise ValueError(f"Symbolic link cycle: {name}")
+                seen.add(key)
+                pending.extend(targets[key].split("/")[::-1])
+            else:
+                parts.append(part)
+        destination = "/".join(parts)
+        if not destination or os.path.normcase(name).startswith(os.path.normcase(destination + "/")):
+            raise ValueError(f"Symbolic link cycle: {name}")
+        resolved[name] = destination
+    return resolved
+
+
+def write_links(directory, links, replacements):
+    resolved = validate_links(links)
+    for name, target in links.items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.symlink_to(target, target_is_directory=(directory / resolved[name]).is_dir())
+        except OSError as error:
+            if not isinstance(error, PermissionError) and getattr(error, "winerror", None) != 1314:
+                raise
+            with path.open("xb") as stream:
+                stream.write(os.fsencode(target))
+            replacements.append(name)
+
+
+def materialize_base(repo, revision, directory, tree, overlay, *, replacements=None):
+    links = {}
+    if any(tree.get(name) == "120000" for name in overlay):
+        raise ValueError("Cannot overlay a protected symbolic link")
     names = tree.keys() - overlay.keys() | {name for name, data in overlay.items() if data is not None}
     destinations = {}
     for name in sorted(names):
@@ -661,11 +731,15 @@ def materialize_base(repo, revision, directory, tree, overlay):
             content = overlay[name] if name in overlay else data[name]
             if content is None:
                 raise ValueError(f"Missing file in the base revision: {name}")
+            if tree.get(name) == "120000":
+                links[name] = os.fsdecode(content)
+                continue
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as stream:
                 stream.write(content)
             if os.name != "nt" and tree.get(name) == "100755":
                 path.chmod(0o755)
+    write_links(directory, links, replacements if replacements is not None else [])
     return sorted(names)
 
 

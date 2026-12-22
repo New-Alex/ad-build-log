@@ -36,7 +36,7 @@ def base_results(app, attempt, task, check, logs, names=None):
         files = [[name, None if data is None else hashlib.sha256(data).hexdigest()]
                  for name, data in overlay.items()]
         key_parts = [revision, check, files]
-    key = hashlib.sha256(json.dumps(["base-test-diagnostics-v4", *key_parts], sort_keys=True).encode("ascii")).hexdigest()
+    key = hashlib.sha256(json.dumps(["base-test-diagnostics-v5", *key_parts], sort_keys=True).encode("ascii")).hexdigest()
     row = app.db.execute("SELECT attempt,outcome FROM base_checks WHERE cache_key=?", (key,)).fetchone()
     if row is not None:
         return row["attempt"], json.loads(row["outcome"])
@@ -49,11 +49,14 @@ def base_results(app, attempt, task, check, logs, names=None):
         outside_repo(directory, repo)
         directory.mkdir()
         try:
-            known = materialize_base(repo, revision, directory, tree, overlay)
+            replacements = []
+            known = materialize_base(repo, revision, directory, tree, overlay, replacements=replacements)
             installed_dependencies(check, repo, directory)
             base_check = configured_command(check, directory / relative_cwd, report)
             exit_code, status, reason = run_logged_check(base_check, stdout, stderr, report)
             outcome = {"status": status, "reason": reason}
+            if replacements:
+                outcome["links_as_text"] = replacements
             if status == "completed" and not reason:
                 try:
                     results, count = read_test_results(base_check, directory, (stdout, stderr), report, exit_code,
@@ -118,4 +121,9 @@ def check_base(app, attempt, task, check, logs, names):
                         if qualified.startswith(scope + "."):
                             return {**selected, **fixture}
                 return selected
+    if outcome.get("links_as_text"):
+        original = lookup
+
+        def lookup(test):
+            return {**original(test), "links_as_text": outcome["links_as_text"]}
     return lookup, source_attempt, None, False
