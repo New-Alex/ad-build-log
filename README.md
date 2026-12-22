@@ -8,27 +8,27 @@ A passing test can miss the bug. AD Build Log checks a change against the goal y
 
 Use **Python 3.12 or newer and Git**. Check `python --version` and `git --version` first. On Windows, use [Python from python.org](https://www.python.org/downloads/windows/). The panel refuses checks in virtual environments created with Microsoft Store Python because a child process can survive a timeout.
 
-Activate a fresh [virtual environment](docs/platform.md) and run
+Activate a fresh [virtual environment](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/platform.md) and run
 
 ```sh
-pip install git+https://github.com/New-Alex/ad-build-log.git@v1.2.0b4
+python -m pip install ad-build-log==1.2.0b5
 ad-build-log --version
 ```
 
-Expect `1.2.0b4`. Keep this environment active for the rest of the guide.
+Expect `1.2.0b5`. Keep this environment active for the rest of the guide.
 
 Got stuck? [Tell us where you stopped](https://github.com/New-Alex/ad-build-log/issues/new?template=where-did-you-stop.yml). Leave out personal paths, credentials and source code.
 
 ## Connect your first agent
 
-Choose **Connect agent** in the header. Select Claude Code, Codex, Gemini CLI or Cursor and a role. Copy the local settings and check the connection. [Follow the illustrated first run](docs/agents.md#first-run).
+Choose **Connect agent** in the header. Select Claude Code, Codex, Gemini CLI or Cursor and a role. Copy the local settings and check the connection. [Follow the illustrated first run](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/agents.md#first-run).
 
 ## Review changes in 1.2 beta 4
 
-- [Compare responses, screenshots and timings](docs/pairs.md) and export a local HTML draft.
-- [Repeat a client issue](docs/client-cases.md) using recorded events before and after an update.
-- [Track returns, discarded hypotheses and repair costs](docs/repairs.md) across cards.
-- [Review pilot results, limitations and upgrade instructions](docs/pilot.md).
+- [Compare responses, screenshots and timings](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/pairs.md) and export a local HTML draft.
+- [Repeat a client issue](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/client-cases.md) using recorded events before and after an update.
+- [Track returns, discarded hypotheses and repair costs](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/repairs.md) across cards.
+- [Review pilot results, limitations and upgrade instructions](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/pilot.md).
 
 These tools describe evidence. They never accept a card or send a report.
 
@@ -45,11 +45,11 @@ ad-build-log panel --db demo.cards.sqlite
 
 Open the printed URL and choose BOOK. The default addresses are http://127.0.0.1:8765 and http://localhost:8765. If the port is unavailable, add `--port 0` and open the new URL. Compare the three attempts in Investigate. The second customer's test fails on the partial fix and passes on the corrected version. Review the added test before accepting.
 
-[Investigation guide](docs/investigate.md) covers setup, local snapshots, repeat checks, chat claims, GitHub, Ruff, feedback and removal. The local demo needs no account or paid service. Back up your database before upgrading.
+[Investigation guide](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/investigate.md) covers setup, local snapshots, repeat checks, chat claims, GitHub, Ruff, feedback and removal. The local demo needs no account or paid service. Back up your database before upgrading.
 
 ## Try the zero bug
 
-Stop the previous server with Ctrl+C. With the same installation, run the following in a fresh demo directory. See [installation and platform limits](docs/platform.md).
+Stop the previous server with Ctrl+C. With the same installation, run the following in a fresh demo directory. See [installation and platform limits](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/platform.md).
 
 ```sh
 ad-build-log --version
@@ -80,13 +80,13 @@ ad-build-log --db repo.cards.sqlite certificate T-12 --format json --output card
 ad-build-log certificate --verify card.json --db repo.cards.sqlite
 ```
 
-Markdown and HTML are available with the same format option. Review files before sharing. They can include review text, evidence, the owner’s name and costs. [History verification and optional GitHub delivery](docs/certificates.md) explain how to check a certificate and limit what leaves the machine.
+Markdown and HTML are available with the same format option. Review files before sharing. They can include review text, evidence, the owner’s name and costs. [History verification and optional GitHub delivery](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/certificates.md) explain how to check a certificate and limit what leaves the machine.
 
 ## Who is working on the card?
 
-* **One developer or agent.** Set up a trusted checkout with New project. Link each criterion to a test. Use History to see the last result and spending. [Configuration guide](docs/guide.md).
-* **Two agents.** Connect an executor and a reviewer over [MCP](docs/agents.md). Compare the diff and independent verdict side by side. [Review protocol](docs/review-protocol.md).
-* **External orchestrator.** The optional mco adapter reads selected local events after confirmation. The panel never starts the orchestrator. [Routes and permissions](docs/orchestrators.md).
+* **One developer or agent.** Set up a trusted checkout with New project. Link each criterion to a test. Use History to see the last result and spending. [Configuration guide](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/guide.md).
+* **Two agents.** Connect an executor and a reviewer over [MCP](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/agents.md). Compare the diff and independent verdict side by side. [Review protocol](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/review-protocol.md).
+* **External orchestrator.** The optional mco adapter reads selected local events after confirmation. The panel never starts the orchestrator. [Routes and permissions](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/docs/orchestrators.md).
 
 The criteria and evidence form a certificate. The rules about what still needs a human decision are the promotion policy.
 
@@ -105,7 +105,7 @@ These are deliberately adverse fixtures. They measure those cases only. They do 
 | Test run incomplete or inconsistent | Partial suite, flaky result, failed neighbor, order dependence |
 | Owner attention | Cost over budget, interrupted session, agreement without a check, high-risk change |
 
-Run the suite with `ad-build-log traps run`. See the [reproducible comparison](traps/METHOD.md) for controls and raw results. The two comparison baselines, Claim only and Claim + suite, use synthetic agent reports. Their counts come from these fixtures. In the 20 scenarios, Build Log blocked acceptance by policy in all 20, with zero false approvals.
+Run the suite with `ad-build-log traps run`. See the [reproducible comparison](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/traps/METHOD.md) for controls and raw results. The two comparison baselines, Claim only and Claim + suite, use synthetic agent reports. Their counts come from these fixtures. In the 20 scenarios, Build Log blocked acceptance by policy in all 20, with zero false approvals.
 
 ## Limits
 
@@ -134,6 +134,6 @@ Here `~` means your home folder. Use the actual log path when a tool has a custo
 
 ## Reusable workflows
 
-[Draft criteria](skills/acceptance-brief/SKILL.md) · [Review independently](skills/criterion-review/SKILL.md) · [Hand off a revision](skills/version-handoff/SKILL.md) · [Collect browser evidence](skills/browser-evidence/SKILL.md)
+[Draft criteria](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/skills/acceptance-brief/SKILL.md) · [Review independently](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/skills/criterion-review/SKILL.md) · [Hand off a revision](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/skills/version-handoff/SKILL.md) · [Collect browser evidence](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/skills/browser-evidence/SKILL.md)
 
-[MIT license](LICENSE)
+[MIT license](https://github.com/New-Alex/ad-build-log/blob/v1.2.0b5/LICENSE)

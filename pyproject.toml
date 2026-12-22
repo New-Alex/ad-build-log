@@ -13,6 +13,10 @@ license-files = ["LICENSE"]
 authors = [{ name = "Alexander Domnichev" }]
 dependencies = []
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
@@ -22,6 +26,9 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/New-Alex/ad-build-log"
+Documentation = "https://github.com/New-Alex/ad-build-log/tree/main/docs"
+Issues = "https://github.com/New-Alex/ad-build-log/issues"
+Releases = "https://github.com/New-Alex/ad-build-log/releases"
 
 [project.scripts]
 ad-build-log = "ad_build_log.cli:main"
