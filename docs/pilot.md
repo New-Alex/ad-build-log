@@ -5,11 +5,11 @@ Use **Python 3.12 or newer and Git**. Check `python --version` and `git --versio
 Activate a fresh [virtual environment](platform.md) and run
 
 ```sh
-python -m pip install ad-build-log==1.2.0b5
+python -m pip install ad-build-log==1.2.0b6
 ad-build-log --version
 ```
 
-Expect `1.2.0b5`. Keep this environment active for the rest of the guide.
+Expect `1.2.0b6`. Keep this environment active for the rest of the guide.
 
 The table records the beta 2 pilot. Beta 3 introduced the MCP guide and setup wizard. Stable release and user trials are pending. The following measurements are from Windows and Python 3.14.2. The public examples test specific rules. They do not estimate accuracy on other projects.
 
