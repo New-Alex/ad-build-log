@@ -1,6 +1,5 @@
 """Run proof probes in an isolated copy and report criterion-specific observations."""
 import json
-import os
 from decimal import Decimal
 import math
 from pathlib import Path
@@ -10,7 +9,7 @@ from time import monotonic
 
 from check_evidence import (base_changes, baseline_files, configured_command, ignored_paths,
                             outside_repo, path_in_repo, read_json, read_test_results,
-                            remove_base, run_logged_check, test_lookup, worktree_paths, write_links)
+                            remove_base, run_logged_check, test_lookup, worktree_link, worktree_paths, write_links)
 import proof_changes
 from check_dependencies import installed_dependencies
 
@@ -227,7 +226,7 @@ def inspect(repo, base, check, definitions, names, protected, current):
             if original.is_symlink():
                 if name in changed or name in guarded:
                     raise ValueError(f"Cannot safely probe a changed or protected symbolic link: {name}")
-                links[name] = os.readlink(original)
+                links[name], _ = worktree_link(repo, name)
                 continue
             path = path_in_repo(repo, name)
             if path.is_file():

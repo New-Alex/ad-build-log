@@ -122,13 +122,32 @@ def base_changes(repo, base):
     return set(git_paths(git(repo, "diff", "--no-renames", "--name-only", "-z", base, "--")))
 
 
+def worktree_link(repo, name):
+    """Use Git spelling for links read from disk, never repair malformed Git blobs."""
+    path = repo / name
+    if not path.parent.resolve().is_relative_to(repo):
+        raise ValueError(f"Path outside the repository: {name}")
+    target = os.readlink(path).replace(os.sep, "/")
+    if Path(target).anchor:
+        raise ValueError(f"Unsafe symbolic link target: {name}")
+    # A component absent from the Git inventory may itself be an ignored link.
+    actual = (path.parent / target).resolve()
+    if not actual.is_relative_to(repo) or not path.resolve().is_relative_to(repo):
+        raise ValueError(f"Symbolic link outside the repository: {name}")
+    if any(part.lower() == ".git" for part in actual.relative_to(repo).parts):
+        raise ValueError(f"Unsafe symbolic link target: {name}")
+    return target, actual
+
+
 def marked_changes(repo, marked, baselines):
     # Git diff can omit paths marked assume-unchanged or skip-worktree.
     changed = set()
     for filename in marked:
-        path = path_in_repo(repo, filename)
-        actual = (os.fsencode(os.readlink(repo / filename)) if (repo / filename).is_symlink()
-                  else path.read_bytes() if path.is_file() else None)
+        if (repo / filename).is_symlink():
+            actual = os.fsencode(worktree_link(repo, filename)[0])
+        else:
+            path = path_in_repo(repo, filename)
+            actual = path.read_bytes() if path.is_file() else None
         if actual != baselines[filename]:
             changed.add(filename)
     return changed
@@ -321,13 +340,18 @@ def fingerprint_from_paths(repo, check, head, files, ignored):
     pytest_files = {name for name in ignored if os.path.normcase(name.rsplit("/", 1)[-1]) in PYTEST_FILES}
     records = []
     links = {}
-    for name in sorted(files | pytest_files):
+    included = files | pytest_files
+    for name in sorted(included):
         path = repo / name
         if path.is_symlink():
-            if not path.parent.resolve().is_relative_to(repo):
-                raise ValueError(f"Path outside the repository: {name}")
-            links[name] = os.readlink(path)
-            records.append([name, hashlib.sha256(b"link\0" + os.fsencode(links[name])).hexdigest()])
+            links[name], target = worktree_link(repo, name)
+            digest = hashlib.sha256(b"link\0" + os.fsencode(links[name]))
+            relative = target.relative_to(repo).as_posix()
+            if relative not in included and target.is_file():
+                digest.update(b"\0file\0" + content_hash(target).encode("ascii"))
+            elif target.is_dir() and any(p.startswith(relative + "/") and p not in included for p in ignored):
+                raise ValueError(f"Symbolic link to directory with ignored files: {name}")
+            records.append([name, digest.hexdigest()])
             continue
         if not path.resolve().is_relative_to(repo):
             raise ValueError(f"Path outside the repository: {name}")
@@ -701,7 +725,7 @@ def write_links(directory, links, replacements):
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            path.symlink_to(target, target_is_directory=(directory / resolved[name]).is_dir())
+            path.symlink_to(target.replace("/", os.sep), target_is_directory=(directory / resolved[name]).is_dir())
         except OSError as error:
             if not isinstance(error, PermissionError) and getattr(error, "winerror", None) != 1314:
                 raise

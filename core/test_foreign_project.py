@@ -1,5 +1,6 @@
 """Regression cases for projects using JavaScript test runners and Git links."""
 from pathlib import Path
+import os
 import json
 import subprocess
 import tempfile
@@ -117,7 +118,6 @@ class ProjectTests(unittest.TestCase):
         self.assertNotEqual(first, fingerprint())
 
     def test_fingerprint_uses_link_text_even_without_link_privileges(self):
-        import os
         real = os.readlink
         with patch.object(Path, "is_symlink", return_value=True), patch("os.readlink") as read:
             def digest(target):
@@ -143,3 +143,42 @@ class ProjectTests(unittest.TestCase):
         result = lookup("unknown")
         self.assertEqual(result["status"], "missing")
         self.assertEqual(result["reason"].count("one.test.js::"), 3)
+
+    def test_nested_base_and_probe_links_use_native_target(self):
+        with patch.object(Path, "symlink_to", autospec=True) as create:
+            checks.write_links(self.root, {"web/util.js": "../shared/util.js"}, [])
+            create.assert_called_once_with(self.root / "web/util.js", os.path.join("..", "shared", "util.js"),
+                                           target_is_directory=False)
+            with self.assertRaises(ValueError):
+                checks.write_links(self.root, {"web/bad": r"..\shared\util.js"}, [])
+
+    def fake_link(self, name, target):
+        link = self.root / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        original, read = Path.is_symlink, os.readlink
+        self.enterContext(patch.object(Path, "is_symlink", lambda p: p == link or original(p)))
+        self.enterContext(patch("os.readlink", side_effect=lambda p, **kw: target if Path(p) == link else read(p, **kw)))
+
+    def test_checkout_link_matches_git_blob(self):
+        target = os.path.join("..", "one.test.js")
+        name = "web/test.js"
+        self.fake_link(name, target)
+        checks.fingerprint_from_paths(self.root, {}, "head", {name, self.file.name}, set())
+        self.assertEqual(checks.marked_changes(self.root, {name}, {name: b"../one.test.js"}), set())
+
+    def test_hidden_directory_escape(self):
+        self.fake_link("leak", "cache/x")
+        resolve = Path.resolve
+        def through_cache(path, *args, **kwargs):
+            if path in (self.root / "leak", self.root / "cache/x"):
+                return self.root.parent / "outside/x"
+            return resolve(path, *args, **kwargs)
+        with patch.object(Path, "resolve", through_cache), self.assertRaisesRegex(ValueError, "outside"):
+            checks.fingerprint_from_paths(self.root, {}, "head", {"leak"}, {"cache"})
+
+    def test_hidden_file_content_invalidates_link_evidence(self):
+        self.fake_link("alias", "config.txt")
+        def digest(text):
+            (self.root / "config.txt").write_text(text, encoding="utf8")
+            return checks.fingerprint_from_paths(self.root, {}, "head", {"alias"}, {"config.txt"})[0]
+        self.assertNotEqual(digest("one"), digest("two"))
